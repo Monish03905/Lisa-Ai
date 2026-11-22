@@ -31,14 +31,23 @@ def normalize_bilingual(text: str) -> str:
     if not text:
         return ""
     result = _clean_spaces(str(text))
+    changed = False
     for src, dst in sorted(TELUGU_COMMAND_MAP.items(), key=lambda x: len(x[0]), reverse=True):
-        result = result.replace(src, dst)
+        if src in result:
+            result = result.replace(src, dst)
+            changed = True
     lowered = result.lower()
     for src, dst in sorted(ROMAN_TELUGU_MAP.items(), key=lambda x: len(x[0]), reverse=True):
-        lowered = re.sub(rf"\b{re.escape(src)}\b", dst, lowered)
+        replacement = re.sub(rf"\b{re.escape(src)}\b", dst, lowered)
+        if replacement != lowered:
+            lowered = replacement
+            changed = True
     # In natural Roman Telugu, the action commonly trails its object:
     # "YouTube open cheyyi" -> "open youtube".
     trailing_action = re.match(r"^(.+?)\s+(open|close|play|search|start)$", lowered)
     if trailing_action:
         lowered = f"{trailing_action.group(2)} {trailing_action.group(1)}"
-    return _clean_spaces(lowered)
+        changed = True
+    # Keep the speaker's original casing when no translation was needed, so
+    # stored memories and task text read naturally.
+    return _clean_spaces(lowered if changed else result)

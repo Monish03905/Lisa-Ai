@@ -37,5 +37,7 @@ GeminiResponses/
 lisa/.env
 lisa/.venv/
 
-# Agent worktrees (contains stale copies, never commit)
-.kilo/worktrees/
+# Agent scratch data and worktrees (never commit)
+.kilo/
+lisa/.venv-runtime/
+lisa/data/

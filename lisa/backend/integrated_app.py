@@ -66,9 +66,14 @@ def prepare_desktop_services(*, tray: bool = True) -> None:
 
 def run_integrated(*, tray: bool = True) -> None:
     prepare_desktop_services(tray=tray)
+    from backend.core.services import AssistantContext
     from backend.assistant import LisaAssistant
 
-    LisaAssistant().run()
+    context = AssistantContext()
+    try:
+        LisaAssistant(services=context).run()
+    finally:
+        context.close()
 
 
 def main():

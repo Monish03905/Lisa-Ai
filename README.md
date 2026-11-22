@@ -1,46 +1,116 @@
-# Lisa desktop assistant
+# Lisa — desktop AI assistant for Windows
 
-Lisa is an open-source Windows desktop assistant with a native chat window, wake-word voice commands, optional local speaker matching, global dictation, and local artifact output. It is designed to address the owner as **Boss**. It can use Gemini or the configured OpenAI/Claude provider for generated answers and artifacts.
+[![CI](https://github.com/Monish03905/Lisa-Ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Monish03905/Lisa-Ai/actions/workflows/ci.yml)
 
-## Install and run (Command Prompt)
+Lisa 2.0 is a local-first Windows assistant with a native chat window, wake-word
+voice control, persistent memory, autonomous task execution, and a security model
+that asks before it acts. It speaks English and Indian languages, can use cloud or
+fully local models, and never pretends an action succeeded when a tool did not
+report it.
 
-1. Run `lisa\install.cmd`.
-2. Edit `lisa\.env`: set `GOOGLE_API_KEY` and `USER_NAME` if desired. `ADDRESS_TITLE=Boss` keeps the requested form of address. LibreHardwareMonitor settings are in the same file.
-3. Run `lisa\enroll-voice.cmd` in a quiet room and speak the four displayed prompts.
-4. Run `lisa\start.cmd`. The native Lisa window and always-listening assistant start together.
+## Highlights
 
-To start Lisa at Windows sign-in, run `lisa\startup.cmd` once; the window starts minimized. Remove that scheduled task with `lisa\uninstall-startup.cmd`.
+- **Multi-provider AI brain** — Gemini, OpenAI, Anthropic, Ollama and LM Studio with
+  fallback, retries, streaming, per-task profiles and token/cost tracking.
+- **Persistent memory** — SQLite-backed facts and preferences with hybrid semantic
+  and keyword retrieval, editing, deletion and conversation summaries.
+- **Autonomous tasks** — a planner turns a goal into tool steps; the orchestrator
+  enforces permissions, checkpoints, cancellation and verified results.
+- **Real desktop control** — apps, windows, keyboard/mouse, screenshots, OCR,
+  clipboard, browser automation, safe file operations and allow-listed shell.
+- **Email, calendar and meetings** — IMAP/SMTP email, a local iCalendar file, and
+  recorded meeting notes saved as markdown.
+- **Voice** — “Hey Lisa”, English/Telugu/Hindi/Tamil/Kannada and Roman Telugu,
+  optional speaker matching, interruptible TTS with personalities.
+- **Native UI** — chat with streaming and markdown, tasks, dashboard, memory and
+  settings tabs, themes, voice visualizer and emergency stop.
+- **Security by default** — permission policy, approval prompts, dangerous-command
+  blocker, path restrictions, secret redaction, audit log and prompt-injection
+  guards. See [docs/SECURITY.md](lisa/docs/SECURITY.md).
 
-## Voice and desktop features
+## Install
 
-- **“Hey Lisa, open YouTube”** and supported Windows applications or website URLs.
-- **“Open project MyProject”** opens an existing folder. **“Create project MyApp for a …”** creates AI-generated starter files under `%USERPROFILE%\LisaProjects`; Lisa validates paths and does not run generated code.
-- **“WhatsApp Alex saying …”** opens a WhatsApp Web draft; review and send it in WhatsApp.
-- **“Check disk space”**, **“GPU temperature”**, and **“CPU temperature”**. GPU/CPU sensors use LibreHardwareMonitor; NVIDIA can fall back to `nvidia-smi`.
-- **“Generate image …”** uses Gemini image generation. **“Create presentation about …”** creates a PowerPoint file. **“Design a 3D model of …”** creates a primitive GLB blockout, not a finished sculpt.
-- Press **Ctrl+Shift+Space**, speak, and Lisa pastes the transcript into the focused Windows app (WisprFlow-style push-to-dictate). Dictation works before voice enrollment.
-- English and common Roman Telugu command phrases are normalized before routing. Speech recognition is configured for `en-IN`; transcription quality depends on the microphone and Google recognition.
+Requirements: Windows 10/11, Python 3.11, a microphone and speakers.
 
-## Speaker verification and privacy
+```cmd
+git clone https://github.com/Monish03905/Lisa-Ai.git
+cd Lisa-Ai
+lisa\install.cmd
+```
 
-Lisa records four enrollment utterances, computes a local speaker embedding, and stores only that embedding under `%LOCALAPPDATA%\Lisa\voiceprint.npz`. It does **not** save the raw enrollment recordings. A local SpeechBrain model checks spoken commands against the enrolled profile and rejects commands when the profile/model is unavailable. Until you enroll, wake-word commands stay locked while dictation and the typed window remain available.
+Then:
 
-Speaker matching is a convenience filter, not secure authentication or anti-spoofing. Anyone who can access the signed-in Windows session may use the typed interface. Do not use voice matching alone to authorize financial or other sensitive actions. Lisa's current Google speech-recognition call sends command audio to Google's service; speaker matching happens after transcription. AI answers and artifact generation send prompts to the configured provider.
+1. Edit `lisa\.env` and set at least `GOOGLE_API_KEY` (or another provider) and
+   `USER_NAME`. Every option is documented in
+   [docs/CONFIGURATION.md](lisa/docs/CONFIGURATION.md).
+2. Enroll your voice once with `lisa\enroll-voice.cmd` (optional; typed chat and
+   dictation work without it).
+3. Start Lisa with `lisa\start.cmd`.
+4. Optional: run `lisa\startup.cmd` once to start minimized at sign-in.
 
-Lisa can use a warm, humorous, or empathetic tone; it does not literally experience emotions. AI answers may be wrong, so verify factual claims and generated files before relying on them.
+## Useful commands
 
-## Requirements and limitations
+| Say or type | What happens |
+| --- | --- |
+| `Hey Lisa, open YouTube` | Opens the site |
+| `Remember that I prefer dark tea` | Stores a durable memory |
+| `What do you remember about tea` | Retrieves relevant memories |
+| `Research the new Python release` | Multi-page research with a cited summary |
+| `Remind me daily at 08:00 to stretch` | Creates a recurring reminder |
+| `Start a background task to organise my downloads` | Plans and runs in the background |
+| `Check my email` | Lists recent mail from the configured mailbox |
+| `Send email to a@b.com subject Status body All good` | Sends after approval |
+| `Add calendar event Dentist at tomorrow 09:00` | Adds a real calendar event |
+| `Take meeting notes for 10 minutes` | Records, transcribes and summarises |
+| `What's on my screen?` | Screenshot + OCR + vision model |
+| `Show dashboard` / `status` | Providers, memories, tasks, schedules, emergency state |
+| `Emergency stop` | Cancels work and blocks automation until `resume` |
 
-- Windows 10/11, Python 3.11, microphone, speakers, and internet for Google speech recognition / configured AI services.
-- Gemini API access is required for AI answers, project scaffolding, generated images, presentations, and 3D blockouts. Provider availability, usage limits, and charges depend on your account.
-- LibreHardwareMonitor must have its Remote Web Server enabled for its sensors. Keep the listener's port on loopback (`127.0.0.1`).
-- `LisaProjects\Generated` contains generated media. Project scaffolds are written to `LisaProjects\<name>` and never auto-executed.
+## Security
 
-## Development checks
+Lisa defaults to `allow` for reads and `ask` for writes, sends, power actions,
+recording and shell commands. Approvals show the exact arguments with secrets
+redacted. API keys live only in `.env`/`credentials.json`, both ignored by Git.
+Read the full model, including limits, in [docs/SECURITY.md](lisa/docs/SECURITY.md).
+
+## Architecture and docs
+
+- [Architecture](lisa/docs/ARCHITECTURE.md)
+- [Security](lisa/docs/SECURITY.md)
+- [Plugins and skills](lisa/docs/PLUGINS.md)
+- [Configuration](lisa/docs/CONFIGURATION.md)
+- [Roadmap](lisa/docs/ROADMAP.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
+
+## Development
 
 ```cmd
 cd lisa
+python -m venv .venv-runtime
+.venv-runtime\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv-runtime\Scripts\python.exe -m pytest tests -q
 ```
 
-MIT License: see [LICENSE](LICENSE).
+The suite covers routing, memory, orchestration, security, plugins, voice helpers,
+email, calendar, meetings and command handling. CI runs the same command on
+Windows with Python 3.11.
+
+## Repository layout
+
+```
+lisa/            application, tests, plugins and docs
+.github/         CI workflow
+credentials.example.json   placeholder only
+```
+
+## Privacy
+
+Speech recognition audio is sent to Google unless Whisper is installed locally.
+AI prompts go to the configured provider; local Ollama/LM Studio keep them on the
+machine. Meeting audio and transcripts stay in `~/LisaProjects/Meetings`.
+Speaker enrolment stores an embedding, not raw recordings.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

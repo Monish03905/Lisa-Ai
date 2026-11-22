@@ -29,6 +29,7 @@ def test_create_3d_blockout_exports_glb(monkeypatch, tmp_path):
 
 def test_generate_image_decodes_api_result(monkeypatch, tmp_path):
     monkeypatch.setattr(artifacts.os, "startfile", lambda _path: None, raising=False)
+    monkeypatch.setattr(artifacts, "GOOGLE_API_KEY", "test-key")
     class Response:
         def raise_for_status(self):
             pass

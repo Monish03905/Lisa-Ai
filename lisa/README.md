@@ -1,12 +1,25 @@
 # Lisa application
 
-See [the repository README](../README.md) for setup, privacy, and feature details.
+The desktop assistant source. Requirements: Windows 10/11 and Python 3.11.
 
 Quick start from Command Prompt:
 
 ```cmd
 install.cmd
+copy .env.example .env
+:: edit .env and set at least one provider API key, then:
+start.cmd
 ```
 
-Configure `.env`, enroll once with `enroll-voice.cmd`, and launch with `start.cmd`.
-Run `startup.cmd` once if you want Lisa to start at Windows sign-in.
+`enroll-voice.cmd` is optional voice enrollment; `startup.cmd` runs once to
+start Lisa at Windows sign-in.
+
+Documentation:
+
+- [Architecture](docs/ARCHITECTURE.md) — modules, request flow, storage
+- [Configuration](docs/CONFIGURATION.md) — every environment variable
+- [Security](docs/SECURITY.md) — permissions, approvals, audit log, secrets
+- [Plugins](docs/PLUGINS.md) — writing and installing tools
+- [Roadmap](docs/ROADMAP.md) — delivered and planned work
+
+Run the tests with `python -m pytest tests -q` from this folder.
