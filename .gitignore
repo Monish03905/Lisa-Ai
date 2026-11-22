@@ -1,0 +1,41 @@
+# Secrets — never commit
+.env
+credentials.json
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Node
+node_modules/
+contacts.json
+lisa/__pycache__/
+lisa/**/__pycache__/
+contacts.json
+lisa/contacts.json
+lisa/.pytest_cache/
+**/.pytest_cache/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local artifacts
+screenshots/
+GeminiResponses/
+*.log
+
+# Optional heavy ML cache
+.whisper/
+
+lisa/.env
+lisa/.venv/
+
+# Agent worktrees (contains stale copies, never commit)
+.kilo/worktrees/

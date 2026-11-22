@@ -1,0 +1,87 @@
+"""Optional local speaker verification. Convenience filter, not cryptographic auth."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+
+PROFILE_DIR = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "Lisa"
+PROFILE = PROFILE_DIR / "voiceprint.npz"
+MODEL_DIR = PROFILE_DIR / "speaker-model"
+THRESHOLD = float(os.getenv("VOICE_ID_THRESHOLD", "0.40"))
+_classifier = None
+
+
+def enrolled() -> bool:
+    return PROFILE.is_file()
+
+
+def _model():
+    global _classifier
+    if _classifier is None:
+        from speechbrain.inference.speaker import EncoderClassifier
+        from speechbrain.utils.fetching import LocalStrategy
+
+        _classifier = EncoderClassifier.from_hparams(
+            source="speechbrain/spkrec-ecapa-voxceleb",
+            savedir=str(MODEL_DIR),
+            local_strategy=LocalStrategy.COPY,
+            run_opts={"device": "cpu"},
+        )
+    return _classifier
+
+
+def _embedding(audio) -> np.ndarray:
+    import torch
+
+    samples = np.frombuffer(audio.get_raw_data(convert_rate=16000, convert_width=2), dtype=np.int16)
+    if samples.size < 16000:
+        raise ValueError("Please speak for at least one second.")
+    signal = torch.from_numpy(samples.astype(np.float32) / 32768.0).unsqueeze(0)
+    with torch.inference_mode():
+        vector = _model().encode_batch(signal).squeeze().cpu().numpy().astype(np.float32)
+    norm = np.linalg.norm(vector)
+    if not norm:
+        raise ValueError("Could not create a voice sample.")
+    return vector / norm
+
+
+def enroll_from_microphone(samples: int = 4) -> str:
+    """Capture four varied utterances locally and store only the averaged embedding."""
+    import speech_recognition as sr
+
+    recognizer = sr.Recognizer()
+    embeddings = []
+    prompts = [
+        "Lisa, this is my voice enrollment.",
+        "Please recognize my voice when I ask for help.",
+        "I use English and Roman Telugu with Lisa.",
+        "Open my project and tell me what you can do.",
+    ]
+    with sr.Microphone() as microphone:
+        recognizer.adjust_for_ambient_noise(microphone, duration=0.8)
+        for index in range(min(samples, len(prompts))):
+            print(f"Enrollment sample {index + 1}/{samples}: {prompts[index]}")
+            audio = recognizer.listen(microphone, timeout=15, phrase_time_limit=8)
+            embeddings.append(_embedding(audio))
+    profile = np.mean(np.stack(embeddings), axis=0)
+    profile /= np.linalg.norm(profile)
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(PROFILE, embedding=profile, version=np.array([1]))
+    return f"Local voice profile saved at {PROFILE}. This is a convenience speaker check, not secure identity proof."
+
+
+def verify_audio(audio) -> tuple[bool, float | None]:
+    """Return false closed when no local profile is enrolled or verification fails."""
+    if not enrolled():
+        return False, None
+    try:
+        current = _embedding(audio)
+        with np.load(PROFILE, allow_pickle=False) as data:
+            reference = np.asarray(data["embedding"], dtype=np.float32)
+        score = float(np.dot(current, reference) / (np.linalg.norm(current) * np.linalg.norm(reference)))
+        return score >= THRESHOLD, score
+    except Exception as exc:
+        print(f"[VOICE ID] Verification unavailable: {exc}")
+        return False, None
