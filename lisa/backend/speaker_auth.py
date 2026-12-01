@@ -47,10 +47,11 @@ def _embedding(audio) -> np.ndarray:
     return vector / norm
 
 
-def enroll_from_microphone(samples: int = 4) -> str:
+def enroll_from_microphone(samples: int = 4, profile_path: str | Path | None = None) -> str:
     """Capture four varied utterances locally and store only the averaged embedding."""
     import speech_recognition as sr
 
+    target = Path(profile_path) if profile_path else PROFILE
     recognizer = sr.Recognizer()
     embeddings = []
     prompts = [
@@ -67,21 +68,33 @@ def enroll_from_microphone(samples: int = 4) -> str:
             embeddings.append(_embedding(audio))
     profile = np.mean(np.stack(embeddings), axis=0)
     profile /= np.linalg.norm(profile)
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(PROFILE, embedding=profile, version=np.array([1]))
-    return f"Local voice profile saved at {PROFILE}. This is a convenience speaker check, not secure identity proof."
+    target.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(target, embedding=profile, version=np.array([1]))
+    return f"Local voice profile saved at {target}. This is a convenience speaker check, not secure identity proof."
 
 
-def verify_audio(audio) -> tuple[bool, float | None]:
-    """Return false closed when no local profile is enrolled or verification fails."""
-    if not enrolled():
-        return False, None
+def score_audio(audio, profile_path: str | Path | None = None) -> float | None:
+    """Cosine similarity against a stored profile, or None when unavailable."""
+    target = Path(profile_path) if profile_path else PROFILE
+    if not target.is_file():
+        return None
     try:
         current = _embedding(audio)
-        with np.load(PROFILE, allow_pickle=False) as data:
+        with np.load(target, allow_pickle=False) as data:
             reference = np.asarray(data["embedding"], dtype=np.float32)
-        score = float(np.dot(current, reference) / (np.linalg.norm(current) * np.linalg.norm(reference)))
-        return score >= THRESHOLD, score
+        return float(np.dot(current, reference) / (np.linalg.norm(current) * np.linalg.norm(reference)))
     except Exception as exc:
         print(f"[VOICE ID] Verification unavailable: {exc}")
+        return None
+
+
+def verify_audio(
+    audio,
+    profile_path: str | Path | None = None,
+    threshold: float | None = None,
+) -> tuple[bool, float | None]:
+    """Return false closed when no local profile is enrolled or verification fails."""
+    score = score_audio(audio, profile_path)
+    if score is None:
         return False, None
+    return score >= (THRESHOLD if threshold is None else threshold), score

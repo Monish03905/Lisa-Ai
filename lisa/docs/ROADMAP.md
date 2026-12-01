@@ -80,6 +80,26 @@ Items are only marked complete when real code, configuration and tests exist.
 | Prompt-injection protection | Done | `sanitize_untrusted`, `find_prompt_injection` |
 | Emergency stop | Done | `backend/security/emergency.py` |
 
+## 2.1 — autonomy, security and devices
+
+| Capability | Status | Where |
+| --- | --- | --- |
+| Owner voice identity (multi-sample enrollment, threshold, unknown-speaker rejection) | Done | `backend/security/owner.py` |
+| Replay detection, failed-attempt lock, sessions with expiry | Done | `backend/security/owner.py` |
+| PIN and recovery-code fallback | Done | `backend/security/owner.py`, `commands.py` |
+| Central authorization gateway with LOW/MEDIUM/HIGH risk tiers | Done | `backend/security/gateway.py` |
+| High-risk actions require owner session even from typed chat | Done | Gateway used by commands and orchestrator |
+| Persistent task engine (states, timeout, resume after restart, verification event) | Done | `backend/core/tasks.py`, `orchestrator.py` |
+| Local STT option (Vosk) and VAD energy gate | Done | `backend/voice/listener.py`, `backend/voice/local_stt.py` |
+| Mic diagnostics command with latency | Done | `mic check` |
+| Memory backup, restore with safety copy, expiry, correction, document ingestion | Done | `backend/memory`, `commands.py` |
+| Sandbox project workspaces (copy, diff, test, rollback, discard) | Done | `backend/factory/workspace.py` |
+| Self-improvement git worktrees with security-file guard | Done | `backend/factory/self_improve.py` |
+| Specialist agents (planner, debugger, tester, security reviewer, docs, windows, supervisor) | Done | `backend/agents/specialists.py` |
+| Phone companion hub (pairing, bearer tokens, offline queue) | Done (server) | `backend/devices/hub.py` |
+| Android companion source (Kotlin/Compose) | Source only, not built | `android/LisaCompanion` |
+| Six-tab UI with Security tab and live owner/device/factory state | Done | `backend/desktop_app.py` |
+
 ## Distribution
 
 - CI runs the test suite on Windows with Python 3.11 (`.github/workflows/ci.yml`).

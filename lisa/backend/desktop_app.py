@@ -52,7 +52,7 @@ PALETTES = {
 }
 
 MEMORY_KINDS = ("fact", "preference", "project", "note", "person")
-TABS = ("Chat", "Tasks", "Dashboard", "Memory", "Settings")
+TABS = ("Chat", "Tasks", "Dashboard", "Memory", "Security", "Settings")
 
 
 class LisaWindow:
@@ -129,14 +129,19 @@ class LisaWindow:
         self.tasks_tab = ttk.Frame(self.notebook)
         self.dash_tab = ttk.Frame(self.notebook)
         self.memory_tab = ttk.Frame(self.notebook)
+        self.security_tab = ttk.Frame(self.notebook)
         self.settings_tab = ttk.Frame(self.notebook)
-        for tab, name in zip((self.chat_tab, self.tasks_tab, self.dash_tab, self.memory_tab, self.settings_tab), TABS):
+        for tab, name in zip(
+            (self.chat_tab, self.tasks_tab, self.dash_tab, self.memory_tab, self.security_tab, self.settings_tab),
+            TABS,
+        ):
             self.notebook.add(tab, text=name)
 
         self._build_chat()
         self._build_tasks()
         self._build_dashboard()
         self._build_memory()
+        self._build_security()
         self._build_settings()
 
         footer = tk.Frame(self.root, padx=16, pady=6)
@@ -282,6 +287,46 @@ class LisaWindow:
         self.memory_tree.configure(yscrollcommand=scroll.set)
         self.memory_tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+
+    # ------------------------------------------------------------------
+    # Security tab
+    # ------------------------------------------------------------------
+    def _build_security(self) -> None:
+        outer = ttk.Frame(self.security_tab, padding=12)
+        outer.pack(fill="both", expand=True)
+
+        owner = ttk.LabelFrame(outer, text="Owner identity", padding=10)
+        owner.pack(fill="x")
+        self.owner_var = tk.StringVar(value="Owner status: starting…")
+        ttk.Label(owner, textvariable=self.owner_var, style="Muted.TLabel", justify="left").grid(
+            row=0, column=0, columnspan=6, sticky="w"
+        )
+        ttk.Button(owner, text="Enroll my voice", command=self._security_enroll).grid(row=1, column=0, pady=(8, 0))
+        ttk.Button(owner, text="Lock owner", command=self._security_lock).grid(row=1, column=1, padx=6, pady=(8, 0))
+        ttk.Label(owner, text="PIN").grid(row=1, column=2, padx=(18, 4), pady=(8, 0))
+        self.pin_entry = tk.Entry(owner, width=12, show="•", relief="flat")
+        self.pin_entry.grid(row=1, column=3, pady=(8, 0))
+        self._entries.append(self.pin_entry)
+        ttk.Button(owner, text="Unlock", command=self._security_unlock).grid(row=1, column=4, padx=6, pady=(8, 0))
+        ttk.Button(owner, text="Set PIN", command=self._security_set_pin).grid(row=1, column=5, pady=(8, 0))
+        ttk.Label(
+            owner,
+            text="Voice verification is a convenience biometric, not proof against recordings; replay checks are heuristic.",
+            style="Muted.TLabel",
+        ).grid(row=2, column=0, columnspan=6, sticky="w", pady=(8, 0))
+
+        risk = ttk.LabelFrame(outer, text="Authorization gateway (risk tiers)", padding=10)
+        risk.pack(fill="x", pady=10)
+        self.risk_text = tk.Text(risk, wrap="word", relief="flat", height=8, font=("Consolas", 9))
+        self._texts.append(self.risk_text)
+        self.risk_text.pack(fill="both", expand=True)
+
+        audit = ttk.LabelFrame(outer, text="Recent security events", padding=10)
+        audit.pack(fill="both", expand=True)
+        self.security_text = tk.Text(audit, wrap="word", relief="flat", height=8, font=("Consolas", 9))
+        self._texts.append(self.security_text)
+        self.security_text.pack(fill="both", expand=True)
+        ttk.Button(audit, text="Refresh", command=self._refresh_security).pack(anchor="e", pady=(6, 0))
 
     # ------------------------------------------------------------------
     # Settings tab
@@ -438,6 +483,7 @@ class LisaWindow:
         self._refresh_memories()
         self._refresh_settings()
         self._refresh_dashboard()
+        self._refresh_security()
         self._append_system(
             f"Connected. {len(services.tools.all())} tools, {len(services.agents.names())} agents, "
             f"{len(services.plugins.list())} plugins. Say ‘Hey {ASSISTANT_NAME}’ or type below."
@@ -786,6 +832,20 @@ class LisaWindow:
         ]
         emergency = status.get("emergency", {})
         lines.append(f"Emergency stop: {'ACTIVE' if emergency.get('active') else 'off'}")
+        owner = status.get("owner", {})
+        devices = status.get("devices", {})
+        factory = status.get("factory", {})
+        improve = status.get("self_improve", {})
+        owner_state = "enrolled" if owner.get("enrolled") else "not enrolled"
+        if owner.get("session_active"):
+            owner_state += ", session active"
+        if owner.get("locked"):
+            owner_state += ", locked"
+        lines += [
+            "",
+            f"Owner: {owner_state}   Devices paired: {len(devices.get('devices') or [])}"
+            f"   Sandboxes: {factory.get('workspaces', 0)}   Self branches: {improve.get('branches', 0)}",
+        ]
         lines += ["", "Permissions"]
         for permission, level in sorted(status.get("policy", {}).items()):
             lines.append(f"  {permission:<18} {level}")
@@ -885,6 +945,107 @@ class LisaWindow:
         self.services.audit.log("memory.delete", memory_id=memory_id)
         self._append_system(result.get("message", "Deleted."))
         self._refresh_memories()
+
+    # ==================================================================
+    # SECURITY
+    # ==================================================================
+    def _refresh_security(self) -> None:
+        if self.services is None:
+            return
+        try:
+            status = self.services.owner_status()
+            state = "locked" if status["locked"] else ("session active" if status["session_active"] else "locked (no session)")
+            self.owner_var.set(
+                f"Voice profile: {'enrolled' if status['enrolled'] else 'not enrolled'} · "
+                f"Session: {state} · Threshold {status['threshold']} · "
+                f"PIN {'set' if status['pin_set'] else 'not set'} · "
+                f"Recovery {'set' if status['recovery_set'] else 'not set'}\n"
+                f"Spoof detection: {status['spoof_detection']} · Failures {status['failures']}"
+            )
+        except Exception as exc:
+            self.owner_var.set(f"Owner status unavailable: {exc}")
+
+        try:
+            from backend.security.gateway import RISK_TIERS
+
+            self.risk_text.configure(state="normal")
+            self.risk_text.delete("1.0", "end")
+            for tier in ("high", "medium", "low"):
+                names = sorted(name for name, level in RISK_TIERS.items() if level == tier)
+                self.risk_text.insert("end", f"{tier.upper()}: {', '.join(names)}\n")
+            self.risk_text.insert("end", "\nHIGH actions always need an owner session and explicit approval.")
+            self.risk_text.configure(state="disabled")
+        except Exception:
+            pass
+
+        try:
+            rows = [row for row in self.services.audit_rows(120)
+                    if str(row.get("event", "")).startswith(("owner.", "gateway.", "approval.", "policy."))]
+            self.security_text.configure(state="normal")
+            self.security_text.delete("1.0", "end")
+            for row in rows[-40:]:
+                stamp = row.get("ts") or row.get("time") or ""
+                detail = {key: value for key, value in row.items() if key not in ("ts", "time", "event")}
+                self.security_text.insert("end", f"{stamp} {row.get('event')} {detail}\n")
+            self.security_text.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _security_lock(self) -> None:
+        if self.services is None:
+            return
+        self.services.owner.lock()
+        self._append_system("Owner session locked. High-risk actions need voice verification or your PIN.")
+        self._refresh_security()
+
+    def _security_unlock(self) -> None:
+        if self.services is None:
+            return
+        pin = self.pin_entry.get().strip()
+        if not pin:
+            self._append_system("Enter your owner PIN first.")
+            return
+        if self.services.owner.verify_pin(pin):
+            self.pin_entry.delete(0, "end")
+            self._append_system("Owner verified with PIN.")
+        else:
+            self._append_system("PIN did not match. High-risk actions stay locked.")
+        self._refresh_security()
+
+    def _security_set_pin(self) -> None:
+        if self.services is None:
+            return
+        if not self.services.owner.session_valid():
+            self._append_system("Verify as owner first (voice or PIN), then set a new PIN.")
+            return
+        pin = simpledialog.askstring("Owner PIN", "New PIN (at least 4 digits):", parent=self.root, show="•")
+        if not pin:
+            return
+        try:
+            self.services.owner.set_pin(pin)
+        except ValueError as exc:
+            self._append_system(str(exc))
+            return
+        self._append_system("Owner PIN saved.")
+        self._refresh_security()
+
+    def _security_enroll(self) -> None:
+        if self.services is None:
+            return
+        if self.services.owner.enrolled() and not self.services.owner.session_valid():
+            self._append_system("Replacing an enrolled voice needs a verified owner session first.")
+            return
+        self._append_system("Voice enrollment started — speak each prompt for the microphone.")
+
+        def worker():
+            try:
+                message = self.services.owner.enroll_from_microphone()
+            except Exception as exc:
+                message = f"Voice enrollment failed: {exc}"
+            self._post("append", (ASSISTANT_NAME, message))
+            self._post("status", "Enrollment finished" if "saved" in message else "Enrollment failed")
+
+        threading.Thread(target=worker, name="lisa-enroll", daemon=True).start()
 
     # ==================================================================
     # SETTINGS
@@ -1001,6 +1162,8 @@ class LisaWindow:
                 self._refresh_dashboard()
             elif tab == "Tasks":
                 self._refresh_tasks()
+            elif tab == "Security":
+                self._refresh_security()
         if self.root.winfo_exists():
             self.root.after(5000, self._auto_refresh)
 
@@ -1012,6 +1175,8 @@ class LisaWindow:
             self._refresh_dashboard()
         elif tab == "Memory":
             self._refresh_memories()
+        elif tab == "Security":
+            self._refresh_security()
         elif tab == "Settings":
             self._refresh_settings()
 

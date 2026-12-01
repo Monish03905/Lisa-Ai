@@ -2,6 +2,8 @@
 
 from backend.security.audit import AuditLog
 from backend.security.emergency import EMERGENCY, EmergencyStop, EmergencyStopped
+from backend.security.gateway import HIGH, LOW, MEDIUM, RISK_TIERS, AuthorizationGateway, Decision
+from backend.security.owner import OwnerIdentityService
 from backend.security.paths import PathAccessError, is_sensitive, normalize, safe
 from backend.security.policy import LEVELS, SecurityPolicy
 from backend.security.rate_limit import RateLimiter
@@ -15,11 +17,18 @@ from backend.security.validator import (
 
 __all__ = [
     'AuditLog',
+    'AuthorizationGateway',
+    'Decision',
     'EMERGENCY',
     'EmergencyStop',
     'EmergencyStopped',
+    'HIGH',
     'LEVELS',
+    'LOW',
+    'MEDIUM',
+    'OwnerIdentityService',
     'PathAccessError',
+    'RISK_TIERS',
     'RateLimiter',
     'SecurityPolicy',
     'Validation',

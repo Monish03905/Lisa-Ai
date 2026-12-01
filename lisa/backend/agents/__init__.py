@@ -9,8 +9,23 @@ from backend.agents.browser import BrowserAgent
 from backend.agents.coding import CodingAgent
 from backend.agents.memory_agent import MemoryAgent
 from backend.agents.research import ResearchAgent
+from backend.agents.specialists import (
+    DebuggerAgent,
+    DocumentationAgent,
+    PlannerAgent,
+    SecurityReviewerAgent,
+    SupervisorAgent,
+    TesterAgent,
+    WindowsAgent,
+)
 from backend.agents.system import SystemAgent
 from backend.agents.vision import VisionAgent
+
+SPECIALIST_NAMES = (
+    'system', 'research', 'coding', 'vision', 'browser', 'memory',
+    'planner', 'debugger', 'tester', 'security_reviewer', 'documentation',
+    'windows', 'supervisor',
+)
 
 
 @dataclass
@@ -21,25 +36,32 @@ class Agents:
     vision: VisionAgent
     browser: BrowserAgent
     memory: MemoryAgent
+    planner: PlannerAgent
+    debugger: DebuggerAgent
+    tester: TesterAgent
+    security_reviewer: SecurityReviewerAgent
+    documentation: DocumentationAgent
+    windows: WindowsAgent
+    supervisor: SupervisorAgent
 
     def get(self, name: str) -> Agent | None:
         return {
-            'system': self.system,
-            'research': self.research,
-            'coding': self.coding,
-            'vision': self.vision,
-            'browser': self.browser,
-            'memory': self.memory,
+            agent.name: agent
+            for agent in self.get_all()
         }.get(str(name or '').strip().lower())
 
     def names(self) -> list[str]:
-        return ['system', 'research', 'coding', 'vision', 'browser', 'memory']
+        return list(SPECIALIST_NAMES)
 
     def describe(self) -> str:
         return '\n'.join(f'- {agent.name}: {agent.label}' for agent in self.get_all())
 
     def get_all(self) -> list[Agent]:
-        return [self.system, self.research, self.coding, self.vision, self.browser, self.memory]
+        return [
+            self.system, self.research, self.coding, self.vision, self.browser, self.memory,
+            self.planner, self.debugger, self.tester, self.security_reviewer,
+            self.documentation, self.windows, self.supervisor,
+        ]
 
 
 def build_agents(services) -> Agents:
@@ -50,7 +72,14 @@ def build_agents(services) -> Agents:
         vision=VisionAgent(services),
         browser=BrowserAgent(services),
         memory=MemoryAgent(services),
+        planner=PlannerAgent(services),
+        debugger=DebuggerAgent(services),
+        tester=TesterAgent(services),
+        security_reviewer=SecurityReviewerAgent(services),
+        documentation=DocumentationAgent(services),
+        windows=WindowsAgent(services),
+        supervisor=SupervisorAgent(services),
     )
 
 
-__all__ = ['Agents', 'Agent', 'build_agents']
+__all__ = ['Agents', 'Agent', 'SPECIALIST_NAMES', 'build_agents']

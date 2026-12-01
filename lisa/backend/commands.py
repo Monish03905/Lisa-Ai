@@ -20,6 +20,7 @@ web/browser commands.
 from __future__ import annotations
 
 import re
+import shlex
 from typing import TYPE_CHECKING
 
 from config import USER_NAME
@@ -348,7 +349,50 @@ def _format_memories(items: list[dict], empty: str = "I don't have anything stor
     return "\n".join(f"#{item['id']} [{item['kind']}] {item['content']}" for item in items[:10])
 
 
+def _chunk_text(text: str, size: int = 1200) -> list[str]:
+    """Split document text on paragraph boundaries without breaking mid-sentence."""
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+    chunks: list[str] = []
+    current = ""
+    for paragraph in paragraphs:
+        while len(paragraph) > size:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(paragraph[:size])
+            paragraph = paragraph[size:]
+        if not paragraph:
+            continue
+        if current and len(current) + len(paragraph) + 2 > size:
+            chunks.append(current)
+            current = paragraph
+        else:
+            current = f"{current}\n\n{paragraph}" if current else paragraph
+    if current:
+        chunks.append(current)
+    return chunks or ([text.strip()[:size]] if text.strip() else [])
+
+
 def _permission_gate(context, permission: str, confirmed: bool) -> dict | None:
+    gateway = getattr(context, "gateway", None)
+    if gateway is not None:
+        allowed, reason = gateway.authorize(permission, confirmed=confirmed)
+        if allowed:
+            return None
+        if reason == "needs_confirmation":
+            return {
+                "response": f"This needs your confirmation ({permission}). Confirm to continue.",
+                "action": "confirmation_required",
+            }
+        if reason == "owner authentication required for high-risk action":
+            return {
+                "response": (
+                    f"{permission} is a high-risk action, so I need to verify it is you first. "
+                    "Say 'Hey Lisa' to verify your voice, or type 'unlock owner with pin <your pin>'."
+                ),
+                "action": "owner_required",
+            }
+        return {"response": f"Blocked: {reason}.", "action": "blocked"}
     policy = getattr(context, "policy", None)
     if policy is None:
         return None
@@ -362,6 +406,93 @@ def _permission_gate(context, permission: str, confirmed: bool) -> dict | None:
             "response": f"This needs your confirmation ({permission}). Confirm to continue.",
             "action": "confirmation_required",
         }
+    return None
+
+
+def _format_owner_status(status: dict) -> str:
+    state = "locked" if status.get("locked") else ("session active" if status.get("session_active") else "session inactive")
+    lines = [
+        f"Owner voice profile: {'enrolled' if status.get('enrolled') else 'not enrolled'}",
+        f"Session: {state}",
+        f"Threshold: {status.get('threshold')}",
+        f"PIN set: {'yes' if status.get('pin_set') else 'no'} | recovery code: {'yes' if status.get('recovery_set') else 'no'}",
+        "Spoof detection: replay fingerprint check only (no synthetic-voice guarantee).",
+    ]
+    return "\n".join(lines)
+
+
+def _handle_owner_command(
+    command: str,
+    context: "AssistantContext",
+    *,
+    confirm_destructive: bool,
+) -> dict | None:
+    owner = getattr(context, "owner", None)
+    if owner is None:
+        return None
+    lowered = command.lower().strip().strip(" .!?")
+    bare = lowered.rstrip(".")
+
+    if bare in {"owner status", "security status", "check owner", "am i verified"}:
+        return {"response": _format_owner_status(owner.status()), "action": "owner_status"}
+
+    if bare in {"lock owner", "lock lisa", "lock voice commands", "lock session"}:
+        owner.lock()
+        return {"response": "Owner session locked. High-risk actions now need voice verification or your PIN.", "action": "owner_lock"}
+
+    match = re.match(r"^unlock owner with pin\s+(.+)$|^unlock with pin\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        pin = (match.group(1) or match.group(2) or "").strip()
+        if owner.verify_pin(pin):
+            minutes = max(1, int(getattr(owner, "session_seconds", 900)) // 60)
+            return {"response": f"Owner verified with PIN. Session valid for {minutes} minutes.", "action": "owner_unlock"}
+        return {"response": "That PIN did not match, or no PIN is set. High-risk actions stay locked.", "action": "owner_unlock_failed"}
+
+    match = re.match(r"^set owner pin\s+(.+)$|^set my pin\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        detected = getattr(context, "in_voice_session", False)
+        if not (detected or owner.session_valid()):
+            return {
+                "response": "Setting a PIN requires a verified owner session. Say 'Hey Lisa' to verify your voice first, or unlock with your recovery code.",
+                "action": "owner_required",
+            }
+        try:
+            owner.set_pin(match.group(1) or match.group(2) or "")
+        except ValueError as exc:
+            return {"response": str(exc), "action": "owner_pin_failed"}
+        return {"response": "Owner PIN saved.", "action": "owner_pin_set"}
+
+    match = re.match(r"^set recovery code\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        if not owner.session_valid():
+            return {
+                "response": "Setting a recovery code requires a verified owner session. Say 'Hey Lisa' first.",
+                "action": "owner_required",
+            }
+        try:
+            owner.set_recovery_code(match.group(1))
+        except ValueError as exc:
+            return {"response": str(exc), "action": "owner_recovery_failed"}
+        return {"response": "Recovery code saved. Keep it somewhere offline.", "action": "owner_recovery_set"}
+
+    match = re.match(r"^unlock with recovery code\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        if owner.unlock_with_recovery(match.group(1)):
+            return {"response": "Recovered and unlocked with your recovery code.", "action": "owner_unlock"}
+        return {"response": "That recovery code did not match.", "action": "owner_unlock_failed"}
+
+    if bare in {"enroll my voice", "enroll voice", "enroll owner voice", "register voice"}:
+        if owner.enrolled() and not owner.session_valid():
+            return {
+                "response": "Replacing an enrolled voice profile requires a verified owner session. Say 'Hey Lisa' first.",
+                "action": "owner_required",
+            }
+        try:
+            message = owner.enroll_from_microphone()
+        except Exception as exc:
+            return {"response": f"Voice enrollment failed: {exc}", "action": "owner_enroll_failed"}
+        return {"response": message, "action": "owner_enroll"}
+
     return None
 
 
@@ -382,6 +513,42 @@ def _handle_context_command(
     if lowered in {"resume", "resume lisa", "resume everything", "emergency off", "stand down"}:
         context.resume()
         return {"response": "Resumed. I am listening again.", "action": "resume"}
+
+    owner_result = _handle_owner_command(command, context, confirm_destructive=confirm_destructive)
+    if owner_result is not None:
+        return owner_result
+
+    if lowered in {"mic check", "mic diagnostics", "check my mic", "test my mic", "microphone check"}:
+        diagnostics = getattr(context, "mic_diagnostics", None)
+        if diagnostics is None:
+            return {"response": "Microphone diagnostics need the full assistant runtime.", "action": "voice"}
+        try:
+            report = diagnostics()
+        except Exception as exc:
+            return {"response": f"I couldn't inspect the microphone: {exc}", "action": "voice"}
+        if not report.get("ok", True) and report.get("error"):
+            return {"response": f"Microphone problem: {report['error']}", "action": "voice"}
+        devices = report.get("devices") or []
+        lines = [f"Speech engine: {report.get('engine', 'unknown')}"]
+        if devices:
+            lines.append("Inputs: " + ", ".join(str(item) for item in devices[:5]))
+        if report.get("energy_threshold") is not None:
+            lines.append(f"Energy threshold: {report['energy_threshold']}")
+        if report.get("last_latency_ms"):
+            lines.append(f"Last recognition latency: {report['last_latency_ms']} ms")
+        if report.get("local_note"):
+            lines.append(f"Local model: {report['local_note']}")
+        return {"response": "\n".join(lines), "action": "voice"}
+
+    match = re.match(r"^(?:please\s+)?remember\s+(?:that\s+)?for\s+(\d+)\s+days?\s+(?:that\s+)?(.+)$", command, re.IGNORECASE)
+    if match:
+        days = int(match.group(1))
+        content = match.group(2).strip(" .")
+        try:
+            record = context.memory.remember(content, kind="fact", importance=0.6, expires_days=days)
+        except ValueError as exc:
+            return {"response": str(exc), "action": "memory"}
+        return {"response": f"{record.get('message', 'Remembered.')} (expires in {days} day(s))", "action": "memory"}
 
     match = re.match(r"^(?:please\s+)?remember(?:\s+that)?\s+(.+)$", command, re.IGNORECASE)
     if match:
@@ -412,13 +579,251 @@ def _handle_context_command(
         result = context.memory.forget(memory_id)
         return {"response": result.get("message", "Done."), "action": "memory"}
 
+    match = re.match(r"^(?:correct|update)\s+memory\s+(\d+)\s+(?:to|as)\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        memory_id = int(match.group(1))
+        updated = context.memory.correct(memory_id, match.group(2).strip(" ."))
+        if updated is None:
+            return {"response": f"No memory with id {memory_id}.", "action": "memory"}
+        return {"response": f"Memory #{memory_id} is now: {updated['content']}", "action": "memory"}
+
+    if lowered in {"expire memories", "clean expired memories", "purge expired memories"}:
+        removed = context.memory.expire()
+        return {"response": f"Removed {removed} expired memor{'y' if removed == 1 else 'ies'}.", "action": "memory"}
+
+    if lowered in {"backup memory", "backup memories", "back up memory", "back up memories"}:
+        path = context.memory.backup()
+        return {"response": f"Memory backed up to {path}", "action": "memory"}
+
+    match = re.match(r"^restore (?:memory|memories) from\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        source = match.group(1).strip().strip('"')
+        if not confirm_destructive:
+            return {
+                "response": f"Restoring memory from {source} replaces the current database. Confirm to proceed.",
+                "action": "confirmation_required",
+            }
+        try:
+            safety = context.memory.restore(source)
+        except Exception as exc:
+            return {"response": f"Restore failed: {exc}", "action": "memory"}
+        return {"response": f"Memory restored from {source}. Previous database saved at {safety}.", "action": "memory"}
+
+    match = re.match(r"^(?:learn from|remember (?:the )?(?:file|document)|index (?:the )?(?:file|document))\s+(.+)$", command, re.IGNORECASE)
+    if match:
+        source = match.group(1).strip().strip('"')
+        try:
+            document = context.files.read_document(source, max_chars=24000)
+        except Exception as exc:
+            return {"response": f"I could not read that file: {exc}", "action": "memory"}
+        text = document.get("text", "")
+        if not text.strip():
+            return {"response": document.get("note") or "That file had no readable text.", "action": "memory"}
+        from pathlib import Path as _Path
+
+        name = _Path(document.get("path", source)).name
+        chunks = _chunk_text(text)
+        stored = 0
+        for index, chunk in enumerate(chunks[:12], start=1):
+            record = context.memory.remember(
+                chunk,
+                kind="note",
+                importance=0.55,
+                source="document",
+                tags=[f"document:{name}", f"chunk:{index}/{len(chunks)}"],
+            )
+            if not record.get("updated"):
+                stored += 1
+        return {
+            "response": f"Learned from {name}: stored {stored} new chunk(s) of {len(chunks)}. {document.get('note', '')}".strip(),
+            "action": "memory",
+        }
+
+    factory = getattr(context, "factory", None)
+
+    if lowered in {"list sandboxes", "sandbox list", "sandboxes"} and factory is not None:
+        items = factory.list()
+        if not items:
+            return {"response": "No sandboxes yet. Say 'sandbox <project path>' to create one.", "action": "factory"}
+        lines = [f"{item['id']} — {item['label']} ({item['files']} files)" for item in items[:10]]
+        return {"response": "\n".join(lines), "action": "factory"}
+
+    match = re.match(r"^(?:sandbox\s+diff|what changed in sandbox)\s+(\S+)$", command, re.IGNORECASE)
+    if match and factory is not None:
+        try:
+            changes = factory.changed(match.group(1))
+        except Exception as exc:
+            return {"response": str(exc), "action": "factory"}
+        if not changes:
+            return {"response": "The sandbox matches its base copy.", "action": "factory"}
+        return {"response": "\n".join(changes[:40]), "action": "factory"}
+
+    match = re.match(r"^run (?:in|inside) sandbox\s+([A-Za-z0-9._-]+)\s*[:,-]?\s*(.+)$", command, re.IGNORECASE)
+    if match and factory is not None:
+        workspace_id, raw_argv = match.group(1), match.group(2).strip()
+        gate = _permission_gate(context, "shell.execute", confirm_destructive)
+        if gate:
+            return gate
+        try:
+            argv = shlex.split(raw_argv, posix=False)
+        except ValueError as exc:
+            return {"response": f"I couldn't parse that command: {exc}", "action": "factory"}
+        if len(argv) > 1 and argv[0] in ('cmd', 'cmd.exe', 'powershell', 'pwsh'):
+            return {"response": "Shell wrappers are not allowed in a sandbox; give the program directly.", "action": "factory"}
+        argv = [part.strip('"') for part in argv]
+        try:
+            result = factory.run(workspace_id, argv)
+        except Exception as exc:
+            return {"response": f"Sandbox run failed: {exc}", "action": "factory"}
+        if result["timed_out"]:
+            return {"response": f"Command timed out in sandbox {workspace_id}.", "action": "factory"}
+        tail = (result["stderr"] or result["stdout"]).strip()[-1500:]
+        return {
+            "response": f"Sandbox {workspace_id} exited with code {result['exit_code']}.\n{tail}".strip(),
+            "action": "factory",
+        }
+
+    match = re.match(r"^(?:roll\s*back|revert)\s+sandbox\s+(\S+)$", command, re.IGNORECASE)
+    if match and factory is not None:
+        try:
+            restored = factory.rollback(match.group(1))
+        except Exception as exc:
+            return {"response": str(exc), "action": "factory"}
+        return {"response": f"Sandbox {match.group(1)} restored to its base copy ({restored} file(s) touched).", "action": "factory"}
+
+    match = re.match(r"^(?:discard|delete)\s+sandbox\s+(\S+)$", command, re.IGNORECASE)
+    if match and factory is not None:
+        if not confirm_destructive:
+            return {
+                "response": f"Deleting sandbox {match.group(1)} removes its copy. Confirm to proceed.",
+                "action": "confirmation_required",
+            }
+        try:
+            factory.discard(match.group(1))
+        except Exception as exc:
+            return {"response": str(exc), "action": "factory"}
+        return {"response": f"Sandbox {match.group(1)} discarded.", "action": "factory"}
+
+    match = re.match(r"^(?:open\s+(?:a\s+)?)?sandbox\s+(?:for\s+|with\s+)?(.+)$", command, re.IGNORECASE)
+    if match and factory is not None:
+        source = match.group(1).strip().strip('"')
+        try:
+            meta = factory.create(source)
+        except Exception as exc:
+            return {"response": f"I couldn't open a sandbox: {exc}", "action": "factory"}
+        return {
+            "response": (
+                f"Sandbox {meta['id']} is ready with {meta['files']} file(s) copied from {meta['source']}. "
+                "Nothing runs or changes in your original project."
+            ),
+            "action": "factory",
+        }
+
+    improve = getattr(context, "improve", None)
+    match = re.match(r"^(?:self[- ]improve|propose changes (?:in|to))\s+(.+)$", command, re.IGNORECASE)
+    if match and improve is not None:
+        gate = _permission_gate(context, "fs.write", confirm_destructive)
+        if gate:
+            return gate
+        repo = match.group(1).strip().strip('"')
+        try:
+            meta = improve.start(repo)
+        except Exception as exc:
+            return {"response": f"I couldn't open a self-improvement branch: {exc}", "action": "self_improve"}
+        return {
+            "response": (
+                f"Self-improvement branch {meta['branch']} is open in a separate worktree ({meta['id']}). "
+                "Your checked-out branch is untouched."
+            ),
+            "action": "self_improve",
+        }
+
+    if lowered in {"self status", "list self branches", "self branches"} and improve is not None:
+        items = improve.list()
+        if not items:
+            return {"response": "No self-improvement branches yet.", "action": "self_improve"}
+        lines = [f"{item['id']} — {item['branch']}" for item in items[:10]]
+        return {"response": "\n".join(lines), "action": "self_improve"}
+
+    match = re.match(r"^self diff\s+([A-Za-z0-9._-]+)$", command, re.IGNORECASE)
+    if match and improve is not None:
+        try:
+            diff = improve.diff(match.group(1))
+        except Exception as exc:
+            return {"response": str(exc), "action": "self_improve"}
+        return {"response": diff or "No changes yet.", "action": "self_improve"}
+
+    match = re.match(r"^self test\s+([A-Za-z0-9._-]+)\s*[:,-]?\s*(.+)$", command, re.IGNORECASE)
+    if match and improve is not None:
+        gate = _permission_gate(context, "shell.execute", confirm_destructive)
+        if gate:
+            return gate
+        try:
+            argv = [part.strip('"') for part in shlex.split(match.group(2), posix=False)]
+        except ValueError as exc:
+            return {"response": f"I couldn't parse that command: {exc}", "action": "self_improve"}
+        try:
+            result = improve.run(match.group(1), argv)
+        except Exception as exc:
+            return {"response": f"Test run failed: {exc}", "action": "self_improve"}
+        if result["timed_out"]:
+            return {"response": f"Tests timed out on branch {match.group(1)}.", "action": "self_improve"}
+        tail = (result["stderr"] or result["stdout"]).strip()[-1500:]
+        return {
+            "response": f"Tests on {match.group(1)} exited with code {result['exit_code']}.\n{tail}".strip(),
+            "action": "self_improve",
+        }
+
+    match = re.match(r"^self commit\s+([A-Za-z0-9._-]+)\s*[:,-]?\s*(.*)$", command, re.IGNORECASE)
+    if match and improve is not None:
+        gate = _permission_gate(context, "shell.execute", confirm_destructive)
+        if gate:
+            return gate
+        try:
+            result = improve.commit(match.group(1), match.group(2))
+        except Exception as exc:
+            return {"response": str(exc), "action": "self_improve"}
+        return {
+            "response": f"Committed {len(result['files'])} file(s) as {result['sha']} on the self-improvement branch.",
+            "action": "self_improve",
+        }
+
+    match = re.match(r"^self (?:roll\s*back|revert)\s+([A-Za-z0-9._-]+)$", command, re.IGNORECASE)
+    if match and improve is not None:
+        if not confirm_destructive:
+            return {
+                "response": f"This discards uncommitted changes on {match.group(1)}. Confirm to proceed.",
+                "action": "confirmation_required",
+            }
+        try:
+            message = improve.rollback(match.group(1))
+        except Exception as exc:
+            return {"response": str(exc), "action": "self_improve"}
+        return {"response": message, "action": "self_improve"}
+
+    match = re.match(r"^self (?:discard|delete)\s+([A-Za-z0-9._-]+)$", command, re.IGNORECASE)
+    if match and improve is not None:
+        if not confirm_destructive:
+            return {
+                "response": f"Deleting branch {match.group(1)} removes its worktree. Confirm to proceed.",
+                "action": "confirmation_required",
+            }
+        try:
+            message = improve.discard(match.group(1))
+        except Exception as exc:
+            return {"response": str(exc), "action": "self_improve"}
+        return {"response": message, "action": "self_improve"}
+
     match = re.match(
-        r"^(?:ask|use|run)\s+(?:the\s+)?(system|research|coding|vision|browser|memory)\s+agent\s+(?:to\s+)?(.+)$",
+        r"^(?:ask|use|run)\s+(?:the\s+)?"
+        r"(system|research|coding|vision|browser|memory|planner|debugger|tester|"
+        r"security[_ ]reviewer|documentation|windows|supervisor)\s+agent\s+(?:to\s+)?(.+)$",
         command,
         re.IGNORECASE,
     )
     if match:
-        agent_name, task = match.group(1).lower(), match.group(2).strip()
+        agent_name = match.group(1).lower().replace(" ", "_")
+        task = match.group(2).strip()
         return {"response": context.run_agent(agent_name, task), "action": f"agent_{agent_name}"}
 
     if re.search(r"\b(?:what'?s|what is) on (?:my|the) screen\b|\bread (?:the )?screen\b|\bdescribe (?:my|the) screen\b|\blook at (?:my|the) screen\b", lowered):
@@ -659,6 +1064,17 @@ def _handle_context_command(
             "action": "task_cancelled",
         }
 
+    match = re.match(r"^resume task\s+#?(\d+)$", command, re.IGNORECASE)
+    if match:
+        return {"response": context.resume_task(int(match.group(1))), "action": "task_resumed"}
+
+    if lowered in {"paused tasks", "list paused tasks", "interrupted tasks", "show paused tasks"}:
+        rows = [row for row in context.task_rows(50) if row.get("status") == "paused"]
+        if not rows:
+            return {"response": "No paused tasks.", "action": "tasks"}
+        text = "\n".join(f"#{row['id']} [paused] {row['goal'][:80]}" for row in rows[:15])
+        return {"response": text, "action": "tasks"}
+
     if lowered in {"daily briefing", "morning briefing", "brief me", "my briefing", "start my day"}:
         return {"response": context.daily_briefing(), "action": "briefing"}
 
@@ -681,6 +1097,61 @@ def _handle_context_command(
         tool_id = "clipboard_explain" if re.search(r"\b(?:explain|summari[sz]e)\b", lowered) else "clipboard_get"
         tool = context.tools.get(tool_id)
         return {"response": tool.call({}) if tool else "Clipboard tool unavailable.", "action": "clipboard"}
+
+    if lowered in {"device status", "phone status", "hub status", "devices"}:
+        status = context.device_status()
+        devices = status.get("devices") or []
+        if not devices:
+            return {
+                "response": f"Device hub: {'running' if status['running'] else 'stopped'} on {status['host']}:{status['port']}. No paired phones.",
+                "action": "devices",
+            }
+        lines = [f"Device hub on {status['host']}:{status['port']}"]
+        for device in devices:
+            seen = "never" if not device.get("last_seen") else f"{int(device['last_seen'])}"
+            lines.append(f"- {device['name']} ({device['id']}) last seen {seen}")
+        return {"response": "\n".join(lines), "action": "devices"}
+
+    if lowered in {"pair my phone", "pair phone", "show pairing link", "pair a device"}:
+        try:
+            url = context.hub.pairing_url()
+        except Exception as exc:
+            return {"response": f"Pairing unavailable: {exc}", "action": "devices"}
+        return {
+            "response": f"Pairing link (valid 5 minutes): {url}\nOpen Lisa Companion and enter this link or its 6-digit code.",
+            "action": "device_pair",
+        }
+
+    match = re.match(r"^send\s+(?:the\s+)?(?:latest\s+)?report\s+to\s+my\s+phone(?:\s*[:,-]\s*(.+))?$", command, re.IGNORECASE)
+    if match:
+        text = (match.group(1) or "").strip()
+        if not text:
+            rows = [row for row in context.task_rows(5) if row.get("status") == "done" and row.get("result")]
+            text = rows[0]["result"] if rows else ""
+        if not text:
+            text = "Lisa is online. No completed task report yet."
+        return {"response": context.send_to_phone(text, title="Lisa report"), "action": "device_report"}
+
+    if lowered in {"check my laptop", "system health", "health check", "laptop check"}:
+        parts = []
+        for tool_id in ("system_stats", "gpu_status", "disk_usage"):
+            tool = context.tools.get(tool_id)
+            if tool is None:
+                continue
+            try:
+                parts.append(f"{tool_id}: {tool.call({})}")
+            except Exception as exc:
+                parts.append(f"{tool_id}: failed ({type(exc).__name__})")
+        return {"response": "\n".join(parts) or "System tools unavailable.", "action": "system_health"}
+
+    if lowered in {"run the tests", "run tests", "run my tests"}:
+        return {"response": context.run_agent("tester", command), "action": "agent_tester"}
+
+    match = re.match(r"^fix (?:the )?errors?(?:\s+in\s+(.+))?$", command, re.IGNORECASE)
+    if match:
+        target = (match.group(1) or "").strip()
+        task = f"Find and fix the errors in {target}" if target else command
+        return {"response": context.run_agent("debugger", task), "action": "agent_debugger"}
 
     match = re.match(r"^(?:take care of|handle this|do this for me|plan and|work this out)\b(.*)$", command, re.IGNORECASE)
     if match:

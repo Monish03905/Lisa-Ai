@@ -92,11 +92,13 @@ class LisaAssistant:
         self.speech.speak(text, language=self._language, wait=wait)
 
     def _context(self):
-        if self.services is None:
+        services = getattr(self, "services", None)
+        if services is None:
             from backend.core.services import AssistantContext
 
-            self.services = AssistantContext()
-        return self.services
+            services = AssistantContext()
+            self.services = services
+        return services
 
     def _bind_callbacks(self, services) -> None:
         """Voice acts as the approval/schedule surface unless a UI already claimed it."""
@@ -191,11 +193,23 @@ class LisaAssistant:
             self._say("What can I do for you?")
             return
 
+        services = getattr(self, "services", None)
         self._set_status("Checking speaker match…")
-        verified, score = verify_audio(command_audio if command_audio is not None else self.last_audio)
+        audio = command_audio if command_audio is not None else self.last_audio
+        owner = getattr(services, "owner", None) if services is not None else None
+        reason = "ok"
+        if owner is not None and owner.enrolled():
+            verified, score, reason = owner.verify_audio(audio)
+        else:
+            verified, score = verify_audio(audio)
         print(f"[VOICE ID] {'accepted' if verified else 'rejected'}" + (f" score={score:.3f}" if score is not None else ""))
         if not verified:
-            self._set_status("Voice match failed — command was not run")
+            if reason == "locked":
+                self._set_status("Owner locked after repeated verification failures")
+            elif reason == "replayed audio":
+                self._set_status("Replayed audio rejected")
+            else:
+                self._set_status("Voice match failed — command was not run")
             self._notify(
                 "I heard a request, but couldn't match it to the enrolled voice. No action was taken."
             )

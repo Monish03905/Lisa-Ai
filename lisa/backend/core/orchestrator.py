@@ -36,7 +36,7 @@ def _snippet(value, limit: int = 300) -> str:
 
 
 class Orchestrator:
-    def __init__(self, *, ai, planner, tasks, policy, audit, memory=None, emergency=None) -> None:
+    def __init__(self, *, ai, planner, tasks, policy, audit, memory=None, emergency=None, authorize=None) -> None:
         self.ai = ai
         self.planner = planner
         self.tasks = tasks
@@ -44,6 +44,7 @@ class Orchestrator:
         self.audit = audit
         self.memory = memory
         self.emergency = emergency
+        self.authorize = authorize
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -61,6 +62,8 @@ class Orchestrator:
         plan: list[dict] | None = None,
         record_id: int | None = None,
         on_event: Callable | None = None,
+        start_index: int = 0,
+        prior: list[dict] | None = None,
     ) -> str:
         goal = str(task or '').strip()
         if not goal:
@@ -68,7 +71,7 @@ class Orchestrator:
 
         task_id = record_id or self.tasks.open(goal, conversation_id)
         steps: list[dict] = []
-        executed: list[dict] = []
+        executed: list[dict] = list(prior or [])
 
         try:
             if self.emergency is not None:
@@ -82,9 +85,10 @@ class Orchestrator:
             )
             limit = max(1, min(int(max_steps or self.policy.max_steps or 8), 12))
             steps = steps[:limit]
-            step_rows = self.tasks.set_plan(task_id, steps)
+            step_rows = self.tasks.steps(task_id) if start_index else self.tasks.set_plan(task_id, steps)
             self._emit(on_event, {'event': 'plan', 'task_id': task_id, 'agent': agent_name, 'steps': steps})
-            self.audit.log('task.plan', task_id=task_id, agent=agent_name, goal=goal, steps=steps)
+            self.audit.log('task.plan', task_id=task_id, agent=agent_name, goal=goal, steps=steps,
+                           resumed=bool(start_index))
 
             if not steps:
                 self.tasks.finish(task_id, 'failed', error='planner returned no steps')
@@ -94,9 +98,16 @@ class Orchestrator:
             outcome = 'done'
 
             for index, step in enumerate(steps):
+                if index < start_index:
+                    continue
                 if self._cancelled(task_id):
                     outcome = 'cancelled'
                     break
+                if self.tasks.expired(task_id):
+                    final = self.tasks.describe_timeout(task_id)
+                    self.tasks.finish(task_id, 'failed', result=final, error='timeout')
+                    self._emit(on_event, {'event': 'done', 'task_id': task_id, 'text': final, 'failed': True})
+                    return final
                 if self.emergency is not None:
                     self.emergency.check()
 
@@ -108,7 +119,21 @@ class Orchestrator:
                         self.tasks.finish_step(row['id'], error='unknown tool', status='failed')
                     continue
 
-                level = self.policy.level(tool.permission)
+                gateway_review = False
+                if self.authorize is not None:
+                    try:
+                        allowed, reason = self.authorize(tool.permission, tool.id)
+                    except Exception as exc:
+                        allowed, reason = False, f'authorization gateway error: {type(exc).__name__}'
+                    if not allowed and reason != 'needs_confirmation':
+                        observation = f'Blocked before running {tool.id}: {reason} ({tool.permission}).'
+                        executed.append({'tool': tool.id, 'args': step.get('args', {}), 'observation': observation})
+                        if row:
+                            self.tasks.finish_step(row['id'], output=observation, status='blocked')
+                        self._emit(on_event, {'event': 'blocked', 'task_id': task_id, 'tool': tool.id, 'reason': observation})
+                        self.tasks.finish(task_id, 'blocked', error=reason)
+                        return observation
+                    gateway_review = reason == 'needs_confirmation'
                 if self.policy.denied(tool.permission):
                     observation = f'Blocked by security policy: {tool.permission} is set to deny.'
                     executed.append({'tool': tool.id, 'args': step.get('args', {}), 'observation': observation})
@@ -118,7 +143,7 @@ class Orchestrator:
                     outcome = 'blocked'
                     break
 
-                if self.policy.needs_approval(tool.permission):
+                if self.policy.needs_approval(tool.permission) or gateway_review:
                     approved, observation = self._ask_approval(tool, step.get('args', {}), require_approval, task_id)
                     if not approved:
                         executed.append({'tool': tool.id, 'args': step.get('args', {}), 'observation': observation})
@@ -183,6 +208,10 @@ class Orchestrator:
             else:
                 final = self._synthesize(goal, agent_name, instructions, executed, len(steps))
             failed = bool(executed and executed[-1].get('error'))
+            if not failed:
+                self.tasks.mark_verifying(task_id)
+                self._emit(on_event, {'event': 'verifying', 'task_id': task_id})
+                self.audit.log('task.verify', task_id=task_id, steps=len(executed))
             self.tasks.finish(task_id, 'failed' if failed else 'done', result=final)
             self._emit(on_event, {'event': 'done', 'task_id': task_id, 'text': final, 'failed': failed})
             return final

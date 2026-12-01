@@ -120,6 +120,15 @@ class MemoryStore:
             self._conn.execute('PRAGMA foreign_keys=ON')
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Small forward migrations; new databases already have the columns."""
+        with self._lock:
+            columns = {row[1] for row in self._conn.execute('PRAGMA table_info(memories)')}
+            if 'expires_at' not in columns:
+                self._conn.execute('ALTER TABLE memories ADD COLUMN expires_at REAL')
+            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -160,13 +169,14 @@ class MemoryStore:
         tags: list[str] | None = None,
         embedding: bytes | None = None,
         embedding_model: str = '',
+        expires_at: float | None = None,
     ) -> int:
         now = time.time()
         with self._lock:
             cursor = self._conn.execute(
-                'INSERT INTO memories(kind, content, importance, source, tags, embedding, embedding_model, created_at, updated_at) '
-                'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (kind, content, float(importance), source, json.dumps(tags or []), embedding, embedding_model, now, now),
+                'INSERT INTO memories(kind, content, importance, source, tags, embedding, embedding_model, created_at, updated_at, expires_at) '
+                'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (kind, content, float(importance), source, json.dumps(tags or []), embedding, embedding_model, now, now, expires_at),
             )
             self._conn.commit()
             return int(cursor.lastrowid)
@@ -180,6 +190,7 @@ class MemoryStore:
         embedding: bytes | None = None,
         embedding_model: str | None = None,
         source: str | None = None,
+        expires_at: float | None = None,
     ) -> None:
         fields = ['updated_at=?']
         values: list = [time.time()]
@@ -189,6 +200,7 @@ class MemoryStore:
             ('embedding', embedding),
             ('embedding_model', embedding_model),
             ('source', source),
+            ('expires_at', expires_at),
         ):
             if value is not None:
                 fields.append(f'{column}=?')
@@ -197,6 +209,62 @@ class MemoryStore:
         with self._lock:
             self._conn.execute(f'UPDATE memories SET {", ".join(fields)} WHERE id=?', values)
             self._conn.commit()
+
+    def expired_memory_ids(self, now: float | None = None) -> list[int]:
+        moment = time.time() if now is None else float(now)
+        with self._lock:
+            rows = self._conn.execute(
+                'SELECT id FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?',
+                (moment,),
+            ).fetchall()
+        return [int(row['id']) for row in rows]
+
+    def purge_expired(self, now: float | None = None) -> int:
+        moment = time.time() if now is None else float(now)
+        with self._lock:
+            cursor = self._conn.execute(
+                'DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ?',
+                (moment,),
+            )
+            self._conn.commit()
+            return int(cursor.rowcount or 0)
+
+    # ------------------------------------------------------------------
+    # Backup and restore
+    # ------------------------------------------------------------------
+    def backup(self, target: str | Path) -> Path:
+        destination = Path(target)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            handle = sqlite3.connect(str(destination))
+            try:
+                self._conn.backup(handle)
+            finally:
+                handle.close()
+        return destination
+
+    def restore(self, source: str | Path) -> Path:
+        import shutil
+
+        origin = Path(source)
+        if not origin.is_file():
+            raise ValueError(f'Backup file not found: {origin}')
+        safety = self.path.with_name(self.path.name + '.pre-restore')
+        self.backup(safety)
+        with self._lock:
+            self._conn.close()
+            for suffix in ('-wal', '-shm'):
+                sidecar = Path(str(self.path) + suffix)
+                if sidecar.exists():
+                    sidecar.unlink()
+            shutil.copy2(origin, self.path)
+            self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute('PRAGMA journal_mode=WAL')
+            self._conn.execute('PRAGMA foreign_keys=ON')
+            self._conn.commit()
+        self._migrate()
+        return safety
 
     def delete_memory(self, memory_id: int) -> bool:
         with self._lock:

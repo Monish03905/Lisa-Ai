@@ -78,6 +78,7 @@ class MemoryEngine:
         importance: float | None = None,
         source: str = 'user',
         tags: list[str] | None = None,
+        expires_days: float | None = None,
     ) -> dict:
         text = re.sub(r'\s+', ' ', str(content or '')).strip()
         if not text:
@@ -85,6 +86,7 @@ class MemoryEngine:
         text = text[:2000]
         value = _DEFAULT_IMPORTANCE.get(kind, self.default_importance) if importance is None else float(importance)
         value = max(0.0, min(1.0, value))
+        expiry = None if not expires_days else time.time() + max(0.0, float(expires_days)) * 86400
         embedding_blob, embedding_model = self._embedding(text)
         current = decode(embedding_blob)
         needle = text.casefold()
@@ -92,12 +94,14 @@ class MemoryEngine:
             same_text = existing['content'].strip().casefold() == needle
             similarity = cosine(current, decode(existing.get('embedding')))
             if same_text or similarity >= 0.94:
-                self.store.update_memory(
-                    int(existing['id']),
-                    importance=max(float(existing['importance']), value),
-                    embedding=embedding_blob,
-                    embedding_model=embedding_model,
-                )
+                update: dict = {
+                    'importance': max(float(existing['importance']), value),
+                    'embedding': embedding_blob,
+                    'embedding_model': embedding_model,
+                }
+                if expiry:
+                    update['expires_at'] = expiry
+                self.store.update_memory(int(existing['id']), **update)
                 return {
                     'id': int(existing['id']),
                     'content': existing['content'],
@@ -113,6 +117,7 @@ class MemoryEngine:
             tags=tags or [],
             embedding=embedding_blob,
             embedding_model=embedding_model,
+            expires_at=expiry,
         )
         return {
             'id': memory_id,
@@ -163,6 +168,7 @@ class MemoryEngine:
         *,
         content: str | None = None,
         importance: float | None = None,
+        expires_days: float | None = None,
     ) -> dict | None:
         existing = self.store.get_memory(int(memory_id))
         if existing is None:
@@ -176,9 +182,27 @@ class MemoryEngine:
             fields.update(content=text, embedding=blob, embedding_model=model)
         if importance is not None:
             fields['importance'] = max(0.0, min(1.0, float(importance)))
+        if expires_days is not None:
+            fields['expires_at'] = time.time() + max(0.0, float(expires_days)) * 86400
         if fields:
             self.store.update_memory(int(memory_id), **fields)
         return self.store.get_memory(int(memory_id))
+
+    def correct(self, memory_id: int, content: str) -> dict | None:
+        """User-facing correction: replace the text and re-embed it."""
+        return self.edit(int(memory_id), content=str(content))
+
+    def expire(self) -> int:
+        return self.store.purge_expired()
+
+    def backup(self, path: str | Path | None = None) -> Path:
+        if path is None:
+            stamp = time.strftime('%Y%m%d-%H%M%S')
+            path = self.store.path.parent / 'backups' / f'memory-{stamp}.db'
+        return self.store.backup(path)
+
+    def restore(self, path: str | Path) -> Path:
+        return self.store.restore(path)
 
     def forget(self, identifier: str | int) -> dict:
         if isinstance(identifier, int) or str(identifier).isdigit():

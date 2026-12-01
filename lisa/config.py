@@ -50,7 +50,7 @@ def _env_path(name: str, default: str) -> Path:
 
 
 ASSISTANT_NAME = os.getenv('ASSISTANT_NAME', 'Lisa')
-LISA_VERSION = '2.0.0'
+LISA_VERSION = '2.1.0'
 AI_PROVIDER = os.getenv('AI_PROVIDER', 'gemini').lower()
 GOOGLE_API_KEY = (
     os.getenv('GOOGLE_API_KEY')
@@ -149,6 +149,12 @@ MEMORY_CONTEXT_LIMIT = _env_int('MEMORY_CONTEXT_LIMIT', 6)
 MEMORY_HISTORY_LIMIT = _env_int('MEMORY_HISTORY_LIMIT', 12)
 MEMORY_SUMMARIZE_AFTER = _env_int('MEMORY_SUMMARIZE_AFTER', 24)
 AGENT_MAX_STEPS = _env_int('AGENT_MAX_STEPS', 10)
+
+# ------------------------------------------------------------------
+# Software factory sandboxes
+# ------------------------------------------------------------------
+FACTORY_DIR = _env_path('LISA_FACTORY_DIR', str(DATA_DIR / 'factory'))
+FACTORY_TIMEOUT_SEC = _env_int('FACTORY_TIMEOUT_SEC', 600)
 SCHEDULER_ENABLED = _env_bool('SCHEDULER_ENABLED', True)
 SCHEDULER_INTERVAL_SEC = _env_int('SCHEDULER_INTERVAL_SEC', 20)
 DAILY_BRIEFING_TIME = os.getenv('DAILY_BRIEFING_TIME', '08:30')
@@ -156,6 +162,35 @@ DAILY_BRIEFING_ENABLED = _env_bool('DAILY_BRIEFING_ENABLED', True)
 SCREENSHOT_DIR = _env_path('LISA_SCREENSHOT_DIR', str(PROJECTS_HOME / 'Screenshots'))
 CALENDAR_PATH = _env_path('LISA_CALENDAR_PATH', str(DATA_DIR / 'calendar.ics'))
 MEETINGS_DIR = _env_path('LISA_MEETINGS_DIR', str(PROJECTS_HOME / 'Meetings'))
+
+# ------------------------------------------------------------------
+# Owner identity and authorization
+# ------------------------------------------------------------------
+OWNER_STATE_PATH = _env_path('LISA_OWNER_STATE', str(DATA_DIR / 'owner.json'))
+OWNER_PROFILE_PATH = _env_path(
+    'LISA_OWNER_VOICEPRINT',
+    str(Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'Lisa' / 'voiceprint.npz'),
+)
+OWNER_THRESHOLD = float(os.getenv('VOICE_ID_THRESHOLD', '0.40'))
+OWNER_SESSION_MINUTES = _env_int('OWNER_SESSION_MINUTES', 15)
+OWNER_MAX_FAILURES = _env_int('OWNER_MAX_FAILURES', 5)
+OWNER_LOCK_MINUTES = _env_int('OWNER_LOCK_MINUTES', 5)
+OWNER_REPLAY_WINDOW_SEC = _env_int('OWNER_REPLAY_WINDOW_SEC', 120)
+TASK_TIMEOUT_SEC = _env_int('TASK_TIMEOUT_SEC', 900)
+
+# ------------------------------------------------------------------
+# Device hub (phone companion)
+# ------------------------------------------------------------------
+DEVICE_HUB_ENABLED = _env_bool('DEVICE_HUB_ENABLED', True)
+DEVICE_HUB_HOST = os.getenv('DEVICE_HUB_HOST', '127.0.0.1').strip() or '127.0.0.1'
+DEVICE_HUB_PORT = _env_int('DEVICE_HUB_PORT', 8765)
+DEVICE_STATE_PATH = _env_path('LISA_DEVICE_STATE', str(DATA_DIR / 'devices.json'))
+
+# ------------------------------------------------------------------
+# Speech engines
+# ------------------------------------------------------------------
+STT_ENGINE = os.getenv('STT_ENGINE', 'auto').lower()
+VOSK_MODEL_PATH = os.getenv('VOSK_MODEL_PATH', '').strip()
 
 # ------------------------------------------------------------------
 # Email (IMAP/SMTP, no credentials stored in the repository)

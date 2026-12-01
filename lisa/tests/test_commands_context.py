@@ -5,11 +5,13 @@ class StubMemory:
     def __init__(self):
         self.items = []
         self.deleted = []
+        self.purged = 0
+        self.restored = []
 
-    def remember(self, content, *, kind='fact', importance=0.5):
+    def remember(self, content, *, kind='fact', importance=0.5, **kwargs):
         record = {'id': len(self.items) + 1, 'content': content, 'kind': kind}
         self.items.append(record)
-        return {**record, 'message': f'Remembered: {content}'}
+        return {**record, 'message': f'Remembered: {content}', 'updated': False}
 
     def search(self, query, limit=5):
         return [item for item in self.items if query.lower() in item['content'].lower()][:limit]
@@ -20,6 +22,32 @@ class StubMemory:
     def forget(self, identifier):
         self.deleted.append(identifier)
         return {'deleted': True, 'message': f'Forgot memory #{identifier}'}
+
+    def correct(self, memory_id, content):
+        for item in self.items:
+            if item['id'] == memory_id:
+                item['content'] = content
+                return item
+        return None
+
+    def expire(self):
+        self.purged += 1
+        return self.purged
+
+    def backup(self):
+        return 'C:/data/backups/memory-test.db'
+
+    def restore(self, path):
+        self.restored.append(path)
+        return 'C:/data/memory.db.pre-restore'
+
+
+class StubFiles:
+    def __init__(self, text=''):
+        self.text = text
+
+    def read_document(self, path, max_chars=20000):
+        return {'path': path, 'text': self.text, 'note': 'Read as UTF-8 text.', 'chars': len(self.text)}
 
 
 class StubScheduler:
@@ -70,9 +98,72 @@ class StubTools:
         return None
 
 
+class StubFactory:
+    def __init__(self):
+        self.created = []
+        self.ran = []
+        self.rolled_back = []
+        self.discarded = []
+
+    def create(self, source, label=''):
+        self.created.append(source)
+        return {'id': 'ws-1', 'source': source, 'label': label or 'demo', 'files': 3}
+
+    def list(self):
+        return [{'id': 'ws-1', 'label': 'demo', 'files': 3}]
+
+    def changed(self, workspace_id):
+        return ['changed: src/app.py'] if workspace_id == 'ws-1' else []
+
+    def run(self, workspace_id, argv):
+        self.ran.append((workspace_id, argv))
+        return {'exit_code': 0, 'stdout': '3 passed', 'stderr': '', 'timed_out': False}
+
+    def rollback(self, workspace_id):
+        self.rolled_back.append(workspace_id)
+        return 2
+
+    def discard(self, workspace_id):
+        self.discarded.append(workspace_id)
+
+
+class StubImprove:
+    def __init__(self):
+        self.started = []
+        self.commits = []
+        self.discarded = []
+
+    def start(self, repo, label=''):
+        self.started.append(repo)
+        return {'id': 'self-1', 'branch': 'lisa/self-1', 'repo': repo}
+
+    def list(self):
+        return [{'id': 'self-1', 'branch': 'lisa/self-1'}]
+
+    def diff(self, workspace_id):
+        return ' app.py | 2 +-\n'
+
+    def run(self, workspace_id, argv):
+        return {'exit_code': 0, 'stdout': '2 passed', 'stderr': '', 'timed_out': False}
+
+    def commit(self, workspace_id, message):
+        self.commits.append((workspace_id, message))
+        return {'sha': 'abc123', 'files': ['app.py']}
+
+    def rollback(self, workspace_id):
+        return f'Branch {workspace_id} reset.'
+
+    def discard(self, workspace_id):
+        self.discarded.append(workspace_id)
+        return f'Discarded {workspace_id}.'
+
+
 class StubServices:
     def __init__(self):
         self.memory = StubMemory()
+        self.files = StubFiles()
+        self.factory = StubFactory()
+        self.improve = StubImprove()
         self.scheduler = StubScheduler()
         self.tasks = StubTasks()
         self.policy = StubPolicy()
@@ -116,6 +207,15 @@ class StubServices:
     def chat(self, command, stream_cb=None):
         return f'AI reply to: {command}'
 
+    def mic_diagnostics(self):
+        return {
+            'ok': True,
+            'devices': ['Microphone (Realtek)'],
+            'engine': 'google',
+            'energy_threshold': 300.0,
+            'last_latency_ms': 420.0,
+        }
+
 
 def test_remember_recall_and_delete_confirmation():
     services = StubServices()
@@ -135,6 +235,117 @@ def test_remember_recall_and_delete_confirmation():
     confirmed = process_command('forget memory 1', services=services, confirm_destructive=True)
     assert confirmed['action'] == 'memory'
     assert services.memory.deleted == [1]
+
+
+def test_memory_maintenance_commands():
+    services = StubServices()
+    process_command('remember that I like sunrise runs', services=services)
+
+    corrected = process_command('correct memory 1 to I like sunset runs', services=services)
+    assert corrected['action'] == 'memory'
+    assert services.memory.items[0]['content'] == 'I like sunset runs'
+
+    missing = process_command('correct memory 99 to nothing', services=services)
+    assert 'No memory with id 99' in missing['response']
+
+    expired = process_command('clean expired memories', services=services)
+    assert expired['action'] == 'memory'
+    assert services.memory.purged == 1
+
+    backup = process_command('back up memory', services=services)
+    assert 'memory-test.db' in backup['response']
+
+    gated = process_command('restore memories from C:/tmp/backup.db', services=services)
+    assert gated['action'] == 'confirmation_required'
+    assert services.memory.restored == []
+
+    restored = process_command('restore memories from C:/tmp/backup.db', services=services, confirm_destructive=True)
+    assert restored['action'] == 'memory'
+    assert services.memory.restored == ['C:/tmp/backup.db']
+    assert 'pre-restore' in restored['response']
+
+
+def test_learn_from_document_stores_chunks():
+    services = StubServices()
+    services.files = StubFiles('Launch plan paragraph one.\n\nBudget notes paragraph two.')
+
+    result = process_command('learn from C:/docs/plan.md', services=services)
+    assert result['action'] == 'memory'
+    assert 'plan.md' in result['response']
+    assert services.memory.items
+    assert all(item['kind'] == 'note' for item in services.memory.items)
+
+
+def test_remember_with_expiry():
+    services = StubServices()
+    result = process_command('remember for 3 days that the wifi password rotates', services=services)
+    assert result['action'] == 'memory'
+    assert 'expires in 3 day' in result['response']
+    assert services.memory.items[0]['content'] == 'the wifi password rotates'
+
+
+def test_sandbox_commands():
+    services = StubServices()
+
+    created = process_command('sandbox C:/projects/demo', services=services)
+    assert created['action'] == 'factory'
+    assert 'ws-1' in created['response']
+    assert services.factory.created == ['C:/projects/demo']
+
+    listed = process_command('list sandboxes', services=services)
+    assert 'ws-1' in listed['response']
+
+    diff = process_command('sandbox diff ws-1', services=services)
+    assert 'src/app.py' in diff['response']
+
+    run = process_command('run in sandbox ws-1: python -m pytest -q', services=services)
+    assert run['action'] == 'factory'
+    assert services.factory.ran == [('ws-1', ['python', '-m', 'pytest', '-q'])]
+
+    blocked = process_command('discard sandbox ws-1', services=services)
+    assert blocked['action'] == 'confirmation_required'
+    confirmed = process_command('discard sandbox ws-1', services=services, confirm_destructive=True)
+    assert confirmed['action'] == 'factory'
+    assert services.factory.discarded == ['ws-1']
+
+    rolled = process_command('rollback sandbox ws-1', services=services)
+    assert 'restored' in rolled['response']
+
+
+def test_self_improvement_commands():
+    services = StubServices()
+
+    started = process_command('self-improve C:/projects/demo', services=services)
+    assert started['action'] == 'self_improve'
+    assert 'lisa/self-1' in started['response']
+    assert services.improve.started == ['C:/projects/demo']
+
+    listed = process_command('self status', services=services)
+    assert 'self-1' in listed['response']
+
+    diff = process_command('self diff self-1', services=services)
+    assert 'app.py' in diff['response']
+
+    tested = process_command('self test self-1: python -m pytest -q', services=services)
+    assert 'exited with code 0' in tested['response']
+
+    committed = process_command('self commit self-1: tighten gateway', services=services)
+    assert 'abc123' in committed['response']
+    assert services.improve.commits == [('self-1', 'tighten gateway')]
+
+    gated = process_command('self discard self-1', services=services)
+    assert gated['action'] == 'confirmation_required'
+    discarded = process_command('self discard self-1', services=services, confirm_destructive=True)
+    assert discarded['action'] == 'self_improve'
+    assert services.improve.discarded == ['self-1']
+
+
+def test_mic_diagnostics_command():
+    services = StubServices()
+    result = process_command('mic check', services=services)
+    assert result['action'] == 'voice'
+    assert 'Realtek' in result['response']
+    assert '420' in result['response']
 
 
 def test_reminder_add_list_and_cancel():

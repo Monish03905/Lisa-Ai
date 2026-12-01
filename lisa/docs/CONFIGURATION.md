@@ -15,6 +15,12 @@ startup; restart Lisa after editing. Never commit `.env`.
 | `SPEECH_LANGUAGES` | `en-IN,te-IN` | Languages offered to the recogniser |
 | `LANGUAGE_AUTO` | `true` | Detect the spoken language automatically |
 | `VOICE_ID_THRESHOLD` | `0.40` | Speaker-match threshold |
+| `OWNER_SESSION_MINUTES` | `15` | Owner session lifetime after a verified match |
+| `OWNER_MAX_FAILURES` | `5` | Failed verifications before the owner is locked |
+| `OWNER_LOCK_MINUTES` | `5` | Lock duration |
+| `OWNER_REPLAY_WINDOW_SEC` | `120` | Replayed-audio fingerprint window |
+| `STT_ENGINE` | `auto` | `auto`, `google` or `local` (Vosk) |
+| `VOSK_MODEL_PATH` | – | Local Vosk model folder for offline recognition |
 
 ## AI providers
 
@@ -44,6 +50,12 @@ startup; restart Lisa after editing. Never commit `.env`.
 | `LISA_DATA_DIR` | `lisa/data` | Base data directory |
 | `LISA_LOG_DIR` | `<data>/logs` | Logs and `audit.jsonl` |
 | `LISA_MEMORY_DB` | `<data>/lisa.db` | SQLite database |
+| `LISA_OWNER_STATE` | `<data>/owner.json` | Owner enrollment, PIN/recovery hashes, session state |
+| `LISA_OWNER_VOICEPRINT` | `%LOCALAPPDATA%\Lisaoiceprint.npz` | Speaker embedding file |
+| `LISA_DEVICE_STATE` | `<data>/devices.json` | Paired devices and queued messages |
+| `LISA_FACTORY_DIR` | `<data>/factory` | Sandbox workspaces and self-improvement worktrees |
+| `FACTORY_TIMEOUT_SEC` | `600` | Sandbox/test command timeout |
+| `TASK_TIMEOUT_SEC` | `900` | Deadline for a planned task |
 | `LISA_POLICY_PATH` | `<data>/policy.json` | Permission policy |
 | `LISA_PLUGINS_DIR` | `lisa/plugins` | Built-in plugins |
 | `LISA_PROJECTS_HOME` | `~/LisaProjects` | Generated projects and artifacts |
@@ -62,6 +74,20 @@ startup; restart Lisa after editing. Never commit `.env`.
 | `CONTACTS_PATH` | `lisa/contacts.json` | WhatsApp contacts |
 | `GPU_MONITOR_INTERVAL_SEC` | `60` | GPU alert interval (0 disables) |
 | `GPU_ALERT_CELSIUS` | `85` | GPU alert threshold |
+
+## Phone companion hub
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DEVICE_HUB_ENABLED` | `true` | Start the hub with the assistant |
+| `DEVICE_HUB_HOST` | `127.0.0.1` | Bind address (loopback recommended) |
+| `DEVICE_HUB_PORT` | `8765` | Port |
+| `LISA_DEVICE_STATE` | `<data>/devices.json` | Pairing state persistence |
+
+The Android companion (`android/LisaCompanion`) receives the pairing link
+`lisa://pair?host=...&port=...&code=...`, registers once and then long-polls for
+messages. It has not been built or run as part of this repository; treat it as
+source that needs to be compiled in Android Studio.
 
 ## Voice output
 

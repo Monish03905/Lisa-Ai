@@ -14,16 +14,37 @@ from backend.core.planner import Planner
 from backend.core.scheduler import Scheduler
 from backend.core.tasks import TaskManager
 from backend.core.tools import Tool, ToolRegistry
+from backend.devices import DeviceHub
+from backend.factory import SelfImprovement, SoftwareFactory
 from backend.memory import MemoryEngine, MemoryStore
 from backend.plugins import PluginManager
-from backend.security import EMERGENCY, AuditLog, SecurityPolicy
+from backend.security import (
+    EMERGENCY,
+    AuditLog,
+    AuthorizationGateway,
+    OwnerIdentityService,
+    SecurityPolicy,
+)
 from config import (
     DAILY_BRIEFING_ENABLED,
     DAILY_BRIEFING_TIME,
     DATA_DIR,
+    DEVICE_HUB_ENABLED,
+    DEVICE_HUB_HOST,
+    DEVICE_HUB_PORT,
+    DEVICE_STATE_PATH,
+    FACTORY_DIR,
+    FACTORY_TIMEOUT_SEC,
     LISA_VERSION,
     LOG_DIR,
     MEMORY_DB_PATH,
+    OWNER_LOCK_MINUTES,
+    OWNER_MAX_FAILURES,
+    OWNER_PROFILE_PATH,
+    OWNER_REPLAY_WINDOW_SEC,
+    OWNER_SESSION_MINUTES,
+    OWNER_STATE_PATH,
+    OWNER_THRESHOLD,
     PLUGINS_DIR,
     POLICY_PATH,
     SCHEDULER_ENABLED,
@@ -40,11 +61,24 @@ class AssistantContext:
         self.emergency = EMERGENCY
         self.audit = AuditLog(LOG_DIR / 'audit.jsonl')
         self.policy = SecurityPolicy.load(POLICY_PATH)
+        self.owner = OwnerIdentityService(
+            state_path=OWNER_STATE_PATH,
+            profile_path=OWNER_PROFILE_PATH,
+            threshold=OWNER_THRESHOLD,
+            session_seconds=OWNER_SESSION_MINUTES * 60,
+            max_failures=OWNER_MAX_FAILURES,
+            lock_seconds=OWNER_LOCK_MINUTES * 60,
+            replay_window=OWNER_REPLAY_WINDOW_SEC,
+            audit=self.audit,
+        )
+        self.gateway = AuthorizationGateway(self.policy, self.owner, self.audit)
         self.store = MemoryStore(MEMORY_DB_PATH)
         self.ai = AIRouter(emergency=self.emergency)
         self.memory = MemoryEngine(self.store, self.ai)
         self.ai.usage_recorder = self.memory.record_usage
         self.files = SafeFiles(self.policy)
+        self.factory = SoftwareFactory(FACTORY_DIR, self.files, self.audit, timeout_seconds=FACTORY_TIMEOUT_SEC)
+        self.improve = SelfImprovement(FACTORY_DIR, self.files, self.audit, timeout_seconds=FACTORY_TIMEOUT_SEC)
         self.tasks = TaskManager(self.store, workers=3)
         self.planner = Planner(self.ai, self.policy.max_steps)
 
@@ -61,6 +95,7 @@ class AssistantContext:
             audit=self.audit,
             memory=self.memory,
             emergency=self.emergency,
+            authorize=self._authorize_tool,
         )
         self.scheduler = Scheduler(
             self.store,
@@ -75,6 +110,17 @@ class AssistantContext:
             dirs=[PLUGINS_DIR, USER_PLUGINS_DIR],
         )
         self.plugins.load_all(self, include_user=True)
+
+        self.hub = DeviceHub(
+            state_path=DEVICE_STATE_PATH,
+            host=DEVICE_HUB_HOST,
+            port=DEVICE_HUB_PORT,
+            audit=self.audit,
+        )
+        if DEVICE_HUB_ENABLED:
+            ok, detail = self.hub.start()
+            if not ok:
+                self.audit.log('hub.unavailable', detail=detail)
 
         self.conversation_id: int | None = None
         self.approval_handler: Callable[[Tool, dict], bool] | None = None
@@ -139,6 +185,41 @@ class AssistantContext:
         return self.answer(query, conversation_id, stream_cb=stream_cb, log=True)
 
     # ------------------------------------------------------------------
+    # Authorization
+    # ------------------------------------------------------------------
+    def _authorize_tool(self, permission: str, tool_id: str = '') -> tuple[bool, str]:
+        return self.gateway.authorize(permission, tool=tool_id)
+
+    def owner_status(self) -> dict:
+        return self.owner.status()
+
+    def send_to_phone(self, text: str, title: str = 'Lisa report') -> str:
+        detail = str(text or '').strip()
+        if not detail:
+            return 'There is nothing to send yet.'
+        if not self.hub.running:
+            ok, message = self.hub.start()
+            if not ok:
+                return message
+        status = self.hub.status()
+        if not status['devices']:
+            url = self.hub.pairing_url()
+            return (
+                'No phone is paired yet. Open the Lisa Companion app and pair with this link '
+                f'(valid for 5 minutes): {url}'
+            )
+        delivered = self.hub.notify(detail, title=title)
+        return f'Sent to {delivered} paired device(s). It will arrive even if the phone reconnects later.'
+
+    def device_status(self) -> dict:
+        return self.hub.status()
+
+    def mic_diagnostics(self) -> dict:
+        from backend.voice.listener import Listener
+
+        return Listener().diagnose()
+
+    # ------------------------------------------------------------------
     # Agents and tasks
     # ------------------------------------------------------------------
     def emit_task_event(self, event: dict) -> None:
@@ -170,9 +251,71 @@ class AssistantContext:
             on_event=self.emit_task_event,
         )
 
+    def resume_task(self, task_id: int) -> str:
+        import json
+
+        try:
+            task_id = int(task_id)
+        except (TypeError, ValueError):
+            return 'Give me a task number to resume.'
+        task = self.store.get_task(task_id)
+        if task is None:
+            return f'There is no task #{task_id}.'
+        status = task.get('status')
+        if status not in ('paused', 'failed'):
+            return f'Task #{task_id} is {status}; only paused or failed tasks can be resumed.'
+        steps = task.get('steps') or []
+        prior: list[dict] = []
+        start = len(steps)
+        for index, row in enumerate(steps):
+            if (row.get('status') or 'pending') == 'done':
+                try:
+                    args = json.loads(row.get('args_json') or '{}')
+                except Exception:
+                    args = {}
+                prior.append({'tool': row.get('tool'), 'args': args, 'observation': row.get('output') or ''})
+            else:
+                start = min(start, index)
+        plan = []
+        for row in steps:
+            try:
+                args = json.loads(row.get('args_json') or '{}')
+            except Exception:
+                args = {}
+            plan.append(
+                {
+                    'thought': row.get('description') or '',
+                    'description': row.get('description') or '',
+                    'tool': row.get('tool'),
+                    'args': args,
+                }
+            )
+        self.store.update_task(task_id, status='running', error='', current_step=start)
+        self.audit.log('task.resume', task_id=task_id, start_index=start, done_steps=len(prior))
+
+        def runner(_record_id: int) -> str:
+            return self.orchestrator.run(
+                task.get('goal') or '',
+                self.tools.all(),
+                agent_name='lisa',
+                conversation_id=task.get('conversation_id'),
+                instructions=(
+                    'You are Lisa, a personal desktop assistant. Choose the smallest safe set of tools. '
+                    'Ask before risky actions, verify results, and report honestly.'
+                ),
+                require_approval=self.approval_handler,
+                record_id=task_id,
+                on_event=self.emit_task_event,
+                plan=plan or None,
+                start_index=min(start, len(plan)),
+                prior=prior,
+            )
+
+        self.tasks.run_existing(task_id, runner)
+        return f'Resuming task #{task_id} from step {start + 1} of {len(steps)}.'
+
     def submit_task(self, task: str, agent: str = 'lisa', conversation_id: int | None = None) -> int:
         conv = conversation_id or self.conversation_id
-
         def runner(task_id: int) -> str:
             agent_obj = self.agents.get(agent)
             if agent_obj is not None:
@@ -329,6 +472,10 @@ class AssistantContext:
             'emergency': self.emergency.status(),
             'usage': self.memory.usage_summary(),
             'policy': self.policy.to_dict(),
+            'owner': self.owner.status(),
+            'devices': self.hub.status(),
+            'factory': {'workspaces': len(self.factory.list())},
+            'self_improve': {'branches': len(self.improve.list())},
         }
 
     def task_rows(self, limit: int = 20) -> list[dict]:
@@ -344,6 +491,10 @@ class AssistantContext:
         try:
             self.scheduler.stop()
         finally:
+            try:
+                self.hub.stop()
+            except Exception:
+                pass
             self.tasks.shutdown(wait=False)
             self.store.close()
             self.audit.log('app.stop')

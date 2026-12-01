@@ -56,6 +56,70 @@ policy file while Lisa is stopped.
 
 The approval prompt shows the actual arguments with secrets redacted.
 
+## Risk tiers and owner authorization
+
+`backend/security/gateway.py` wraps the policy with a second gate on every path
+(voice, typed text, API, agents, automation, sandbox commands):
+
+| Tier | Examples | Requirement |
+| --- | --- | --- |
+| LOW | read files, screenshot, clipboard read, open apps, web search | Policy level only |
+| MEDIUM | write files, input control, send calendar write, unknown permissions | Policy level; `ask` shows a confirmation |
+| HIGH | delete files, power off, shell commands, plugin install, send mail/messages | Active owner session **and** approval |
+
+Consequences:
+
+- Typing a command in chat does not bypass owner authorization; HIGH-risk actions
+  return `owner_required` until the owner unlocks with voice or PIN.
+- A gateway `needs_confirmation` result forces approval even if the policy is set
+  to `allow`.
+- Gateway allows, blocks and confirmation requests are written to the audit log.
+
+## Owner identity
+
+`backend/security/owner.py` stores an enrollment state file (`data/owner.json`)
+containing the speaker profile reference, a salted PIN hash, a recovery-code hash,
+failure counts and session expiry. Enrollment takes multiple microphone samples
+and stores only embeddings, never raw audio.
+
+- Threshold is `VOICE_ID_THRESHOLD` (default 0.40).
+- Unknown speakers are rejected; after `OWNER_MAX_FAILURES` the owner is locked for
+  `OWNER_LOCK_MINUTES`.
+- Replayed audio is rejected using a fingerprint window
+  (`OWNER_REPLAY_WINDOW_SEC`); this is a heuristic, **not** synthetic-voice
+  detection, and status text says so.
+- A successful matching phrase opens a session for `OWNER_SESSION_MINUTES`.
+- `set owner pin ...`, `unlock owner with pin ...`, `set recovery code ...` and
+  `unlock with recovery code ...` manage fallback access. Setting a PIN requires
+  an active owner session.
+- For sensitive operations, combine Lisa with Windows Hello/PIN at the OS prompt.
+
+Speech recognition identifies words; speaker verification identifies the person.
+They are separate stages and both must succeed for voice-issued commands.
+
+## Phone hub authentication
+
+`backend/devices/hub.py` binds to loopback unless `DEVICE_HUB_HOST` is changed.
+
+- Pairing codes are six digits, expire after five minutes and are single use.
+- The phone receives a random token; only its SHA-256 hash is stored.
+- Every route except `GET /health` requires `Authorization: Bearer <token>`.
+- Revoking a device deletes its token hash and clears its queue.
+- Do not expose the hub port to the public internet; on a LAN, traffic is not
+  encrypted (use a tunnel or keep it loopback), and Android stores the token in
+  EncryptedSharedPreferences.
+
+## Autonomy safeguards
+
+- Sandboxes copy projects into `data/factory/<id>`; the original tree is not
+  written, and commands run with `shell=False`, an argument list, a timeout and
+  explicit `shell.execute` approval.
+- Self-improvement runs in a `git worktree` on a `lisa/self-*` branch, never the
+  user's branch, and refuses to commit changes to `backend/security`,
+  `backend/auth` or `config.py`.
+- Generated code is never executed automatically; running tests is an explicit,
+  audited, approval-gated command.
+
 ## Command validator
 
 `backend/security/validator.py` rejects:
@@ -118,8 +182,9 @@ before doing anything. Say `resume` (or press Resume) to re-enable.
 
 ## Threat model and limits
 
-- Speaker matching is a convenience filter, not authentication or anti-spoofing.
-  Anyone with access to the signed-in Windows session can use the window.
+- Speaker matching is a convenience filter, not anti-spoofing; replayed audio
+  detection is a fingerprint heuristic only. Anyone with access to the signed-in
+  Windows session can use the window.
 - Voice recognition audio is sent to Google (and transcripts may be sent to the
   configured AI provider). Local models avoid the AI call but not speech
   recognition.

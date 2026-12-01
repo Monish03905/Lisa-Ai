@@ -47,7 +47,7 @@ def test_orchestrator_runs_plan_and_emits_events(tmp_path):
     result = orchestrator.run('say hi', tools, on_event=events.append)
 
     assert result == 'final answer'
-    assert [event['event'] for event in events] == ['plan', 'step_start', 'step_done', 'done']
+    assert [event['event'] for event in events] == ['plan', 'step_start', 'step_done', 'verifying', 'done']
     task = tasks.recent()[0]
     assert task['status'] == 'done'
     assert task['result'] == 'final answer'
